@@ -3,14 +3,34 @@
 import { state, guardar, trasGuardar, leerExtra, guardarExtra } from './store.js';
 import { asegurarColores } from './model.js';
 import { aviso, preguntar } from './ui.js';
+import { toISO, fechaCorta, toHHMM } from './util.js';
 
 const CLAVE = 'copiaArchivo';
+const CLAVE_ULTIMA = 'copiaUltima';
 export const disponible = 'showSaveFilePicker' in window;
 
 let archivo = null;     // el archivo elegido
 let activa = false;     // con permiso para escribir en él
 let pendiente = null;
+let ultima = 0;         // cuándo se escribió el archivo por última vez (ms)
 let alCambiar = () => {};
+
+/** Chivato de la barra: cuándo se grabó la copia por última vez. */
+export function pintarChivato() {
+    const el = document.getElementById('copia-ultima');
+    if (!el) return;
+    el.hidden = !disponible;
+    if (!disponible) return;
+    const st = estado();
+    const d = ultima ? new Date(ultima) : null;
+    const cuando = !d ? 'nunca' : toISO(d) === toISO(new Date())
+        ? `hoy ${toHHMM(d.getHours() * 60 + d.getMinutes())}`
+        : `${fechaCorta(toISO(d))} ${toHHMM(d.getHours() * 60 + d.getMinutes())}`;
+    el.textContent = st === 'sin-archivo' ? 'Sin copia' : `Copia: ${cuando}`;
+    el.className = st === 'activa' ? '' : st === 'en-pausa' ? 'pausa' : 'mal';
+    el.title = st === 'sin-archivo' ? 'No hay archivo de copia elegido (Ajustes)'
+        : `${nombre()} · ${d ? d.toLocaleString('es-ES') : 'aún no se ha grabado'}${st === 'en-pausa' ? ' · en pausa' : ''}`;
+}
 
 /** 'no-disponible' | 'sin-archivo' | 'en-pausa' | 'activa' */
 export const estado = () => !disponible ? 'no-disponible' : !archivo ? 'sin-archivo' : activa ? 'activa' : 'en-pausa';
@@ -26,6 +46,9 @@ async function escribir() {
         const w = await archivo.createWritable();
         await w.write(contenido());
         await w.close();
+        ultima = Date.now();
+        guardarExtra(CLAVE_ULTIMA, ultima).catch(() => {});
+        pintarChivato();
     } catch (e) {
         activa = false;
         alCambiar();
@@ -37,7 +60,10 @@ export async function iniciar(cb) {
     alCambiar = cb;
     if (!disponible) return;
     archivo = (await leerExtra(CLAVE)) || null;
+    ultima = (await leerExtra(CLAVE_ULTIMA)) || 0;
     if (archivo) activa = (await archivo.queryPermission({ mode: 'readwrite' })) === 'granted';
+    // La fecha del propio archivo manda si es más reciente (p. ej. lo grabó otra pestaña).
+    if (activa) try { ultima = Math.max(ultima, (await archivo.getFile()).lastModified); } catch { /* sin acceso */ }
     trasGuardar(claves => {
         if (activa && (claves.includes('entradas') || claves.includes('prefs'))) {
             clearTimeout(pendiente);

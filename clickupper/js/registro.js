@@ -4,6 +4,7 @@ import { state, guardar } from './store.js';
 import * as m from './model.js';
 import { aviso, error, selectorHora, popover, cerrarPopover, buscador, tareaPorId, bordeAncho, limitarAncho } from './ui.js';
 import { TIPO_ARRASTRE, alRegistrar } from './board.js';
+import { ficha } from './ficha.js';
 
 let fecha = hoyISO();
 let redibujar = () => {};
@@ -96,7 +97,8 @@ function fila(e, dia) {
         ),
         h('div', { class: 'reg-cuerpo' },
             e.taskId
-                ? [h('div', { class: 'reg-proyecto' }, e.listName), h('div', { class: 'reg-tarea', title: e.ruta }, e.ruta || e.taskName)]
+                ? h('button', { class: 'reg-abrir', title: 'Color, descripción y estado', onclick: ev => popover(ev.currentTarget, ficha({ e }, redibujar)) },
+                    h('div', { class: 'reg-proyecto' }, e.listName), h('div', { class: 'reg-tarea', title: e.ruta }, e.ruta || e.taskName))
                 : h('button', { class: 'accion aviso', onclick: ev => elegirTarea(ev.currentTarget, d => m.cambiarEntrada(e, d)) }, 'Elegir tarea'),
             h('input', {
                 class: 'reg-nota', value: e.nota, placeholder: 'Descripción', spellcheck: 'false',

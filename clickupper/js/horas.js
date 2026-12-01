@@ -4,6 +4,7 @@ import { h, fmtMin, toHHMM, toMin, toISO, hoyISO, addDays, lunesDe, fromISO, nom
 import { state } from './store.js';
 import * as m from './model.js';
 import { aviso, error, popover, cerrarPopover, preguntar } from './ui.js';
+import { ficha } from './ficha.js';
 import { quitar } from './registro.js';
 
 const ALTO_CUARTO = 22;       // px por tramo de 15 min
@@ -148,6 +149,7 @@ function info(ancla, b, fecha) {
             h('div', { class: 'info-tarea' }, r.taskName),
             r.nota && h('div', { class: 'info-nota' }, r.nota),
             h('div', { class: 'info-hora' }, `${toHHMM(b.ini)} – ${toHHMM(Math.round(b.fin))} · ${fmtMin(r.dur / 60000)}`),
+            r.taskId && ficha({ remota: r }, redibujar),
             h('div', { class: 'info-pie' }, 'Imputado en ClickUp fuera de este registro.'),
             zonaDuplicar(b, fecha),
         ));
@@ -161,8 +163,8 @@ function info(ancla, b, fecha) {
     popover(ancla, h('div', { class: 'info' },
         h('div', { class: 'info-proy' }, e.listName || 'Sin proyecto'),
         h('div', { class: 'info-tarea' }, e.ruta || e.taskName || 'Sin tarea'),
-        e.nota && h('div', { class: 'info-nota' }, e.nota),
         h('div', { class: 'info-hora' }, `${toHHMM(b.ini)} – ${toHHMM(b.fin)} · ${fmtMin(b.fin - b.ini)}`),
+        ficha({ e }, redibujar),
         h('div', { class: `info-estado ${cambiada ? 'cambiada' : e.cuId ? 'bien' : ''}` },
             cambiada ? 'Cambiada después de imputar' : e.cuId ? 'Imputada en ClickUp' : 'Sin imputar'),
         e.cuId && h('button', {

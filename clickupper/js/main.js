@@ -22,6 +22,7 @@ function pintar() {
     document.querySelectorAll('[data-pestana]').forEach(b => b.classList.toggle('on', b.dataset.pestana === pestana));
     document.getElementById('usuario').textContent = state.user?.nombre || 'Sin conectar';
     document.getElementById('copia').hidden = copia.estado() !== 'en-pausa';
+    copia.pintarChivato();
     notas.pintar();
     if (pestana === 'tablero') {
         tablero.pintar();

@@ -57,6 +57,9 @@ hr { border: 0; border-top: 1px solid var(--border); margin: 14px 0; }
 /* ── Barras ── */
 #barra { display: flex; align-items: center; gap: 12px; padding: 5px 12px; background: var(--bg-alt); border-bottom: 1px solid var(--border); }
 .marca { font-weight: 700; color: var(--accent); }
+#copia-ultima { font-size: var(--fs-micro); color: var(--fg-mute); white-space: nowrap; }
+#copia-ultima.pausa { color: var(--yellow); }
+#copia-ultima.mal { color: var(--red); }
 #pie { height: 24px; flex: none; display: flex; align-items: center; padding: 0 12px; background: var(--bg-alt); border-top: 1px solid var(--border); font-size: var(--fs-micro); color: var(--fg-dim); }
 #estado { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #estado.bien { color: var(--green); }
@@ -212,6 +215,8 @@ body.arrastrando .reg-hueco { border-color: var(--accent); background: color-mix
 .reg-hora:hover, .reg-salida:hover { background: var(--fg); color: var(--term-bg); border-color: var(--fg); }
 .reg-flecha { color: var(--fg-mute); line-height: 1.2; }
 .reg-cuerpo { flex: 1; min-width: 0; }
+.reg-abrir { display: block; width: 100%; text-align: left; }
+.reg-abrir:hover .reg-tarea { color: var(--accent); }
 .reg-proyecto { font-size: var(--fs-micro); color: var(--fg-mute); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .reg-tarea { overflow-wrap: anywhere; }
 .reg-nota { width: 100%; margin-top: 3px; padding: 1px 4px; background: transparent; border: 1px solid transparent; color: var(--fg-dim); font-size: var(--fs-micro); }
@@ -325,6 +330,18 @@ body.arrastrando .reg-hueco { border-color: var(--accent); background: color-mix
 .info-dup label { font-size: var(--fs-micro); color: var(--fg-mute); }
 .info-dup-fila { display: flex; gap: 6px; }
 .info-dup .campo { color-scheme: dark; min-width: 0; }
+.ficha { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; width: 330px; }
+.info .ficha { padding: 8px 0 4px; width: auto; border-top: 1px solid var(--border); margin-top: 6px; }
+.ficha label { font-size: var(--fs-micro); color: var(--fg-mute); margin-top: 4px; }
+.ficha label:first-child { margin-top: 0; }
+.ficha-colores { display: flex; flex-wrap: wrap; gap: 4px; }
+.ficha-color { width: 20px; height: 20px; background: var(--c); outline-offset: 2px; }
+.ficha-color.on, .ficha-color:hover { outline: 2px solid var(--fg); }
+.ficha-nota { resize: vertical; min-height: 44px; }
+.ficha-estados { display: flex; flex-direction: column; }
+.ficha-estado { display: flex; align-items: center; gap: 8px; padding: 2px 6px; text-align: left; }
+.ficha-estado:hover { background: var(--bg-sel); }
+.ficha-estado.on { font-weight: 700; color: var(--c); filter: brightness(1.25); }
 
 /* ── Buscador ── */
 .buscador { display: flex; flex-direction: column; min-height: 0; flex: 1; padding: 8px; gap: 6px; }
