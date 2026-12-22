@@ -370,6 +370,8 @@ body.arrastrando .reg-hueco { border-color: var(--accent); background: color-mix
 .dlg p { margin: 8px 0; }
 .det-ruta { color: var(--fg-mute); font-size: var(--fs-micro); margin-bottom: 8px; overflow-wrap: anywhere; }
 .det-fila { display: flex; align-items: center; gap: 8px; font-size: var(--fs-micro); }
+.det-id { padding: 2px 6px; color: var(--fg-mute); font-family: monospace; }
+.det-id:hover { color: var(--fg); background: var(--bg-sel); }
 .det-gente { margin-top: 8px; color: var(--fg-dim); font-size: var(--fs-micro); }
 .dlg-detalle { width: min(820px, calc(100vw - 32px)); max-height: 90vh; }
 .det-sec { margin-top: 16px; }

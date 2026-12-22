@@ -224,6 +224,20 @@ let registrar = null;
 export const alRegistrar = fn => { registrar = fn; };
 
 // ── Detalle de una tarea ─────────────────────────────────────────────────
+/** El ID de la tarea: al pulsarlo se copia y dice «¡Copiado!» un momento. */
+function botonId(t) {
+    let espera;
+    return h('button', {
+        class: 'det-id', title: 'Copiar el ID',
+        onclick: async ev => {
+            const b = ev.currentTarget;
+            try { await navigator.clipboard.writeText(t.id); } catch { return; }
+            b.textContent = '¡Copiado!';
+            clearTimeout(espera);
+            espera = setTimeout(() => { b.textContent = t.id; }, 1200);
+        },
+    }, t.id);
+}
 function detalle(t, lista) {
     const pinta = () => cab.replaceChildren(
         h('div', { class: 'det-ruta' }, `${lista.name} · ${m.rutaDe(t, lista)}`),
@@ -231,6 +245,7 @@ function detalle(t, lista) {
             chipEstado(t, lista), chipEstimacion(t), chipImputado(t, lista, 'Imputado '),
             botonAsignar(t),
             h('span', { class: 'hueco' }),
+            botonId(t),
             h('a', { class: 'btn', href: t.url || `https://app.clickup.com/t/${t.id}`, target: '_blank', rel: 'noopener' }, 'Abrir en ClickUp ↗')),
         h('div', { class: 'det-gente' }, (t.assignees || []).length
             ? `Asignada a: ${t.assignees.map(a => a.username || a.initials).join(', ')}`
