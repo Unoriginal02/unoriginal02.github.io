@@ -1,72 +1,26 @@
-// Estado compartido entre la interfaz HTML (escritorio) y el panel 3D (dentro de VR).
-// Un único sitio donde vive la verdad: los dos se suscriben y se mantienen sincronizados.
-
-export const SUPPORTED = ['glb', 'gltf', 'obj', 'stl', 'ply'];
-
-export const QUALITY = {
-  high:   { shadowMap: 2048, framebuffer: 1.0, foveation: 0.4, aoDirs: 40, aoSize: 640, contact: 1024 },
-  medium: { shadowMap: 1024, framebuffer: 1.0, foveation: 0.8, aoDirs: 32, aoSize: 512, contact: 768 },
-  low:    { shadowMap: 512,  framebuffer: 0.8, foveation: 1.0, aoDirs: 20, aoSize: 384, contact: 512 },
-};
-
-export const CLAY_COLORS = [
-  { name: 'Yeso',    hex: 0xdedbd4 },
-  { name: 'Hueso',   hex: 0xe8e2d6 },
-  { name: 'Terracota', hex: 0xc98f72 },
-  { name: 'Gris',    hex: 0xb9bcc2 },
-  { name: 'Grafito', hex: 0x6e727a },
-];
-
+// Lo que el usuario puede tocar. La interfaz de escritorio y el panel de las gafas leen y
+// escriben aquí, así que siempre van a la par.
+const KEEP = ['mode', 'hour', 'north', 'sun', 'sky', 'ao', 'exposure', 'clay', 'quality', 'ground'];
+// Unas gafas o un móvil calculan la luz con menos detalle; se puede subir en Ajustes.
+const light = /OculusBrowser|Quest|Pico|Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '');
 const state = {
-  clay: true,
-  clayColor: 0xdedbd4,
-  wire: false,
-  ao: true,
-  aoStrength: 0.85,
-  grid: true,
-  contactOpacity: 0.75,
-  shadowSoftness: 5,
-  exposure: 1.0,
-  realScale: false,
-  quality: 'medium',
-  mode: 'orbit',        // 'orbit' | 'walk'
-  presenting: false,    // dentro de una sesión XR
-  grabbing: false,      // agarrando el mundo con al menos una mano
-  worldLock: false,     // mundo fijo: solo responde el panel de muñeca
-  playerScale: 1,       // tu tamaño; >1 eres un gigante, <1 estás en miniatura
-  elevation: 0,         // altura del suelo que pisas sobre el suelo virtual, en metros
-  frameRate: 0,         // hercios concedidos por el visor (0 = lo que traiga por defecto)
-  modelName: null,
-  activeId: null,
-  aoAvailable: false,   // el modelo actual tiene AO horneada
+  mode: 'sky',          // 'sky' cielo real · 'studio' plató
+  hour: 10.5, north: 0, sun: 1, sky: 1, ao: 0.5, exposure: 0,
+  clay: false, ground: true, quality: light ? 'low' : 'high',
+  nav: 'orbit',         // 'orbit' | 'walk'
+  placing: false, lamp: null, lamps: 0, gizmo: false, animating: true,
+  presenting: false, lock: false, playerScale: 1, elevation: 0, hz: 0, progress: 1, model: null, busy: false, error: '',
 };
+try { const s = JSON.parse(localStorage.getItem('vmv') || '{}'); for (const k of KEEP) if (typeof s[k] === typeof state[k]) state[k] = s[k]; } catch { /* sin memoria */ }
 
 const subs = new Map();
-
-export function get(key) { return state[key]; }
-export function all() { return { ...state }; }
-
-/** on('clay', fn) · on(['clay','wire'], fn) · on('*', fn) */
-export function on(keys, fn) {
-  for (const k of [].concat(keys)) {
-    if (!subs.has(k)) subs.set(k, new Set());
-    subs.get(k).add(fn);
-  }
-  return () => { for (const k of [].concat(keys)) subs.get(k)?.delete(fn); };
-}
-
+export const get = (k) => state[k];
+export function on(keys, fn) { for (const k of [].concat(keys)) { if (!subs.has(k)) subs.set(k, new Set()); subs.get(k).add(fn); } }
+let timer = 0;
 export function set(patch) {
-  const changed = [];
-  for (const [k, v] of Object.entries(patch)) {
-    if (state[k] === v) continue;
-    state[k] = v;
-    changed.push(k);
-  }
-  if (!changed.length) return changed;
-  for (const k of changed) subs.get(k)?.forEach(fn => fn(state[k], k));
-  if (changed.length) subs.get('*')?.forEach(fn => fn(state, changed));
-  return changed;
+  const changed = Object.keys(patch).filter(k => state[k] !== patch[k]);
+  for (const k of changed) state[k] = patch[k];
+  const called = new Set();
+  for (const k of changed) for (const fn of subs.get(k) || []) if (!called.has(fn)) { called.add(fn); fn(state[k], k); }
+  if (changed.some(k => KEEP.includes(k))) { clearTimeout(timer); timer = setTimeout(() => { try { localStorage.setItem('vmv', JSON.stringify(Object.fromEntries(KEEP.map(k => [k, state[k]])))); } catch { /* da igual */ } }, 300); }
 }
-
-export function toggle(key) { set({ [key]: !state[key] }); return state[key]; }
-export function quality() { return QUALITY[state.quality]; }
