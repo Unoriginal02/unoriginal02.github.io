@@ -73,7 +73,7 @@ onAfter((dt, xr) => {
     const src = xr ? renderer.xr.getCamera() : camera;
     src.matrixWorld.decompose(meterCam.position, meterCam.quaternion, meterCam.scale); const k = meterCam.scale.x; meterCam.scale.set(1, 1, 1); meterCam.updateMatrixWorld(); meterCam.near = camera.near * k; meterCam.far = camera.far * k; meterCam.updateProjectionMatrix();
     renderer.xr.enabled = false; hooks.before(); renderer.setRenderTarget(meter); renderer.render(scene, meterCam); renderer.setRenderTarget(rt); hooks.after(); renderer.xr.enabled = e;
-    renderer.readRenderTargetPixelsAsync(meter, 0, 0, METER, METER, pixels).then(() => { measure(); wake(); if (snap) { current = goal; snap = false; } }, () => {}).finally(() => { reading = false; });
+    renderer.readRenderTargetPixelsAsync(meter, 0, 0, METER, METER, pixels).then(() => { measure(); if (snap) { current = goal; snap = false; wake(); } else if (Math.abs(goal / current - 1) > 0.004) wake(); }, () => {}).finally(() => { reading = false; });
   }
   if (Math.abs(goal / current - 1) > 0.004) wake();
   current *= Math.exp(Math.log(goal / current) * Math.min(1, dt * 3.2));
