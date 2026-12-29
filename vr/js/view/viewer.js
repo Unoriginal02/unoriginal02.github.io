@@ -51,7 +51,9 @@ const METER = 24;
 const meter = new THREE.WebGLRenderTarget(METER, METER, { type: THREE.FloatType, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
 const meterCam = new THREE.PerspectiveCamera(55, 1, 0.05, 500), pixels = new Float32Array(METER * METER * 4);
 let goal = 1, current = 1, clock = 0, reading = false, snap = true;
-export const resetExposure = () => { snap = true; clock = 1; wake(); };
+export const resetExposure = () => { snap = true; clock = 1; due = true; wake(); };
+// Medir obliga a dibujar la escena otra vez. En las gafas solo se hace si ha cambiado la luz o te has movido.
+let due = true; const stood = new THREE.Vector3(); export const meterSoon = () => { due = true; };
 
 /** Valor medio que hace que lo que miras quede bien expuesto, sin dejarse engañar por el cielo. */
 function measure() {
@@ -70,8 +72,9 @@ function measure() {
 }
 onAfter((dt, xr) => {
   clock += dt;
-  if (clock > (xr ? 0.6 : 0.12) && !reading && hooks.ready()) {
-    clock = 0; reading = true;
+  if (xr && !due && stood.distanceToSquared(camera.getWorldPosition(meterCam.position)) > 1) due = true;
+  if (clock > (xr ? 1 : 0.12) && (!xr || due) && !reading && hooks.ready()) {
+    clock = 0; reading = true; due = false; camera.getWorldPosition(stood);
     const e = renderer.xr.enabled, rt = renderer.getRenderTarget();
     const src = xr ? renderer.xr.getCamera() : camera;
     src.matrixWorld.decompose(meterCam.position, meterCam.quaternion, meterCam.scale); const k = meterCam.scale.x; meterCam.scale.set(1, 1, 1); meterCam.updateMatrixWorld(); meterCam.near = camera.near * k; meterCam.far = camera.far * k; meterCam.updateProjectionMatrix();

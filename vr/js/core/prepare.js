@@ -511,7 +511,7 @@ export function prepare(groups, opts, progress = () => {}) {
   progress(0.93);
 
   let gpu = null;
-  if (bvh) {
+  if (bvh && !opts.lite) {
     const root = bvh._roots[0], f32 = new Float32Array(root), u32 = new Uint32Array(root), u16 = new Uint16Array(root);
     const nodes = root.byteLength / 32, rows = (n) => Math.max(1, Math.ceil(n / TEX_W)), isLeaf = (i) => u16[i * 16 + 15] === 0xffff;
     // Cada rama guarda juntas las cajas de sus DOS hijos, en enteros de 16 bits: un texel por hijo.
@@ -547,8 +547,11 @@ export function prepare(groups, opts, progress = () => {}) {
     gpu = { nodes: nd, tris: tri, lms, lo, step };
   }
 
+  // Para la luz ligera basta con saber qué caras tapan: ni cristales, ni suelo, ni lo recortado por textura.
+  let casters = null;
+  if (opts.lite) { let n = 0; casters = new Uint32Array(bi.length); for (let i = 0; i < count; i++) { const g = groups[tg[id[i]]]; if (g.ground || g.kind === 'cutout') continue; casters.set(bi.subarray(i * 3, i * 3 + 3), n); n += 3; } casters = casters.slice(0, n); }
   return {
-    meshes, gpu, atlas: R, texel, vertexRows: rowsV, min, max, diag, half,
+    meshes, casters, gpu, atlas: R, texel, vertexRows: rowsV, min, max, diag, half,
     groundY: opts.ground ? min[1] - diag * 0.00006 : min[1],
     bvh: bvh && { roots: bvh._roots, indirect: bvh._indirectBuffer, position: bp, index: bi, cutoff: id, tStart, kinds: null },
     stats: { triangles: totalT, vertices: totalV, charts: charts.length, sides: sides.length, vertexSamples: sample, duplicates, healed, dense },

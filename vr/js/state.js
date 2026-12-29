@@ -3,10 +3,12 @@
 const KEEP = ['mode', 'hour', 'north', 'sun', 'sky', 'ao', 'exposure', 'clay', 'quality', 'ground'];
 // Unas gafas o un móvil calculan la luz con menos detalle; se puede subir en Ajustes.
 const light = /OculusBrowser|Quest|Pico|Android|iPhone|iPad/i.test(globalThis.navigator?.userAgent || '');
+/** Gafas y móviles: luz ligera y materiales sencillos (light/lite.js). Con ?lite se prueba en el ordenador. */
+export const LITE = light || /[?&]lite\b/.test(globalThis.location?.search || '');
 const state = {
   mode: 'sky',          // 'sky' cielo real · 'studio' plató
   hour: 10.5, north: 0, sun: 1, sky: 1, ao: 0.5, exposure: 0,
-  clay: false, ground: true, quality: light ? 'low' : 'high',
+  clay: false, ground: true, quality: LITE ? 'low' : 'high',
   nav: 'orbit',         // 'orbit' | 'walk'
   placing: false, lamp: null, lamps: 0, gizmo: false, animating: true,
   presenting: false, lock: false, playerScale: 1, elevation: 0, hz: 0, progress: 1, model: null, busy: false, error: '',

@@ -2,9 +2,10 @@
 import { Notice } from '../notice.js';
 import * as THREE from '../lib.js';
 import * as S from '../state.js';
-import { renderer, scene, camera, resetExposure, onFrame, wake } from './viewer.js';
+import { renderer, scene, camera, resetExposure, meterSoon, onFrame, wake } from './viewer.js';
 import { Sky } from '../light/sky.js';
 import { Baker, QUALITY } from '../light/baker.js';
+import { LiteBaker, LITE_QUALITY } from '../light/lite.js';
 import { lit, makeLit } from '../light/lit.js';
 import { readModel, objMaterials, guessUnit } from '../formats/index.js';
 import { flatten } from '../core/flatten.js';
@@ -12,13 +13,14 @@ import { kindOf } from '../formats/materials.js';
 import { MeshBVH } from '../../vendor/three-mesh-bvh/build/index.module.js';
 
 export const sky = new Sky(renderer);
-export const baker = new Baker(renderer);
+export const baker = S.LITE ? new LiteBaker(renderer) : new Baker(renderer);
+const Matte = S.LITE ? THREE.MeshLambertMaterial : THREE.MeshStandardMaterial, rough = (roughness) => S.LITE ? {} : { roughness };
 export const root = new THREE.Group(); scene.add(root, sky.backdrop);
 export const lamps = [];
 
 const CLAY = new THREE.Color(0xdcd8d0);
-const clay = makeLit(new THREE.MeshStandardMaterial({ color: CLAY, roughness: 0.85 }));
-const groundMat = makeLit(new THREE.MeshStandardMaterial({ roughness: 0.95, transparent: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 }), true);
+const clay = makeLit(new Matte({ color: CLAY, ...rough(0.85) }));
+const groundMat = makeLit(new Matte({ ...rough(0.95), transparent: true, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 4 }), true);
 
 export let model = null;
 
@@ -84,11 +86,11 @@ export function remember() {
 
 /** Coloca, despliega y enciende. Se repite al girar o al cambiar de unidad. */
 async function build(report, old) {
-  const m = model, q = QUALITY[S.get('quality')];
+  const m = model, q = (S.LITE ? LITE_QUALITY : QUALITY)[S.get('quality')];
   report('Preparando la geometría…', 0);
   let extra = null;
   if (m.extras.length) { const b = new THREE.Box3(); for (const e of m.extras) b.expandByObject(e); extra = new Float32Array(24); for (let i = 0; i < 8; i++) extra.set([i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z], i * 3); }
-  const prep = await call('prepare', { kinds: m.kinds, matrix: m.matrix, scale: m.unit, atlas: q.atlas, ground: true, extra }, [], (f) => report('Preparando la geometría…', f));
+  const prep = await call('prepare', { kinds: m.kinds, matrix: m.matrix, scale: m.unit, atlas: q.atlas, ground: true, extra, lite: S.LITE }, [], (f) => report('Preparando la geometría…', f));
   clear(old && old !== m ? old : null);
   m.prep = prep; m.size = new THREE.Vector3(...prep.max.map((v, a) => v - prep.min[a]));
   m.box = new THREE.Box3(new THREE.Vector3(...prep.min), new THREE.Vector3(...prep.max));
@@ -103,11 +105,15 @@ async function build(report, old) {
     if (d.uv) g.setAttribute('uv', new THREE.BufferAttribute(d.uv, 2)); if (d.uv1) g.setAttribute('uv1', new THREE.BufferAttribute(d.uv1, 2)); if (d.color) g.setAttribute('color', new THREE.BufferAttribute(d.color, d.colorSize));
     g.setIndex(new THREE.BufferAttribute(d.index, 1));
     const material = d.ground ? groundMat : litMaterial(m.materials[i], m.kinds[i], d.twoSided, i);
-    const mesh = new THREE.Mesh(d.ground ? horizon(d, prep) : g, material); mesh.matrixAutoUpdate = false; mesh.userData = { material, glass: m.kinds[i]?.kind === 'glass' };
-    if (d.ground) { m.ground = mesh; mesh.renderOrder = -10; mesh.visible = S.get('ground'); }
-    if (mesh.userData.glass) mesh.renderOrder = 10;
-    if (m.links?.[i] && !d.ground) { mesh.visible = false; if (!byMesh.has(m.links[i])) byMesh.set(m.links[i], d.inputLm); }
-    m.static.add(mesh); m.parts.push({ geometry: g, material, ground: d.ground, mesh });
+    const glass = m.kinds[i]?.kind === 'glass';
+    for (const geo of d.ground ? [horizon(d, prep)] : blocks(g)) {
+      const mesh = new THREE.Mesh(geo, material); mesh.matrixAutoUpdate = false; mesh.userData = { material, glass };
+      if (d.ground) { m.ground = mesh; mesh.renderOrder = -10; mesh.visible = S.get('ground'); }
+      if (glass) mesh.renderOrder = 10;
+      if (m.links?.[i] && !d.ground) { mesh.visible = false; if (!byMesh.has(m.links[i])) byMesh.set(m.links[i], d.inputLm); }
+      m.static.add(mesh);
+    }
+    m.parts.push({ geometry: g, material, ground: d.ground, cutout: m.kinds[i]?.kind === 'cutout' });
   });
   if (m.object) animate(m, byMesh);
   if (m.extras.length) { const h = new THREE.Group(); h.matrixAutoUpdate = false; h.matrix.copy(m.place); for (const e of m.extras) { const c = e.parent && !m.object ? e.clone(false) : e; if (m.object && e.parent) continue; e.updateMatrixWorld(true); c.matrixAutoUpdate = false; c.matrix.copy(e.matrixWorld); if (c.isPoints) { c.material = c.material.clone(); c.material.sizeAttenuation = false; c.material.size = 2; } h.add(c); } root.add(h); m.extraRoot = h; }
@@ -115,12 +121,25 @@ async function build(report, old) {
   // Árbol en la CPU, para pisar suelos, apuntar y colocar lámparas.
   const b = prep.bvh; if (b) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(b.position, 3)); g.setIndex(new THREE.BufferAttribute(b.index, 1)); m.bvh = MeshBVH.deserialize({ roots: b.roots, index: b.index, indirectBuffer: b.indirect, version: 1 }, g, { setIndex: false }); }
   report('Encendiendo la luz…');
-  if (prep.gpu) baker.setScene(prep, m.parts, q);
+  if (prep.gpu || prep.casters) baker.setScene(prep, m.parts, q);
   lamps.length = 0;
   if (m.savedLamps) for (const l of m.savedLamps) lamps.push(newLamp(new THREE.Vector3(...l.p), l));
   else for (const l of m.fileLamps) { const p = l.getWorldPosition(new THREE.Vector3()).applyMatrix4(m.place); if (lamps.length < 12) lamps.push(newLamp(p, { power: Math.min(40, l.intensity / 40), color: l.color })); }
   m.savedLamps = null; m.fileLamps = [];
   applyClay(); applyLight(); resetExposure(); events.dispatchEvent(new Event('built'));
+}
+/** Parte una malla grande en bloques del espacio: los que quedan fuera de la vista no se dibujan. */
+function blocks(g) {
+  const ix = g.index.array, T = ix.length / 3; if (T < 12000) return [g];
+  const p = g.attributes.position.array, b = new THREE.Box3().setFromBufferAttribute(g.attributes.position), s = b.getSize(new THREE.Vector3()), cell = Math.max(s.x, s.y, s.z) / 3 || 1, n = s.toArray().map(v => Math.max(1, Math.round(v / cell))), lo = b.min.toArray(), k = n.map((c, a) => c / (s.getComponent(a) || 1));
+  const id = new Uint8Array(T), count = new Uint32Array(n[0] * n[1] * n[2]);
+  for (let t = 0; t < T; t++) { const c = [0, 1, 2].map(a => Math.min(n[a] - 1, Math.floor(((p[ix[t * 3] * 3 + a] + p[ix[t * 3 + 1] * 3 + a] + p[ix[t * 3 + 2] * 3 + a]) / 3 - lo[a]) * k[a]))); count[id[t] = c[0] + n[0] * (c[1] + n[1] * c[2])]++; }
+  const out = [...count].map(c => c ? new ix.constructor(c * 3) : null), at = new Uint32Array(count.length), v = new THREE.Vector3();
+  for (let t = 0; t < T; t++) { const c = id[t]; out[c].set(ix.subarray(t * 3, t * 3 + 3), at[c]); at[c] += 3; }
+  return out.filter(Boolean).map((index) => {
+    const o = new THREE.BufferGeometry(), box = new THREE.Box3(); for (const a in g.attributes) o.setAttribute(a, g.attributes[a]); o.setIndex(new THREE.BufferAttribute(index, 1));
+    for (let i = 0; i < index.length; i++) box.expandByPoint(v.fromArray(p, index[i] * 3)); o.boundingBox = box; o.boundingSphere = box.getBoundingSphere(new THREE.Sphere()); return o;
+  });
 }
 /** El suelo que se ve llega mucho más lejos que el que recibe luz calculada, y se funde con el cielo. */
 function horizon(d, prep) {
@@ -141,8 +160,14 @@ export const rebuild = async (report) => { remember(); model.savedLamps = null; 
 export async function turn(axis, report) { model.matrix = mul(QUARTER[axis], model.matrix); lamps.length = 0; await rebuild(report); remember(); }
 export async function setUnit(unit, report) { const k = unit / model.unit; model.unit = unit; const keep = lamps.map(l => ({ p: l.position.clone().multiplyScalar(k).toArray(), radius: l.radius, power: l.power * k * k, kelvin: l.kelvin })); await rebuild(report); for (const l of keep) lamps.push(newLamp(new THREE.Vector3(...l.p), l)); if (keep.length) applyLight(); remember(); }
 
+/** El mismo material sin brillos: en las gafas es la mitad de trabajo por píxel. */
+function matte(s) {
+  const m = new THREE.MeshLambertMaterial({ name: s.name, transparent: s.transparent, opacity: s.opacity, alphaTest: s.alphaTest, vertexColors: s.vertexColors, emissiveIntensity: s.emissiveIntensity ?? 1 });
+  m.color.copy(s.color); if (s.emissive) m.emissive.copy(s.emissive); for (const k of ['map', 'alphaMap', 'emissiveMap', 'normalMap']) if (s[k]) m[k] = s[k]; if (s.normalScale) m.normalScale.copy(s.normalScale); return m;
+}
 function litMaterial(src, kind, twoSided, index) {
-  const m = src.clone(); m.side = twoSided ? THREE.DoubleSide : THREE.FrontSide; m.lightMap = null; m.aoMap = null;
+  const plain = S.LITE && kind.kind !== 'glass' && !(src.metalness > 0.5);
+  const m = plain ? matte(src) : src.clone(); m.side = twoSided ? THREE.DoubleSide : THREE.FrontSide; m.lightMap = null; m.aoMap = null;
   if (kind.kind === 'glass') { if (m.transmission) { m.opacity = Math.max(0.08, 1 - m.transmission * 0.9); m.transmission = 0; } m.transparent = true; m.depthWrite = false; m.roughness = Math.min(m.roughness, 0.15); m.envMapIntensity = 1; }
   else if (kind.kind === 'cutout') { if (!m.alphaTest) m.alphaTest = 0.35; if (!m.alphaMap && src.userData.maybeAlpha) m.transparent = false; }
   else if (m.opacity <= 0) { m.opacity = 1; m.transparent = false; } else m.transparent = false;
@@ -167,7 +192,7 @@ onFrame((dt) => { if (model?.mixer && S.get('animating')) { model.mixer.update(d
 function clear(old) {
   baker.dispose(); lit.tLight.value = lit.tSunVis.value = null;
   const m = old || model;
-  root.traverse((o) => { o.geometry?.dispose?.(); }); root.clear();
+  root.traverse((o) => { o.geometry?.dispose?.(); }); root.clear(); for (const p of m?.parts || []) p.geometry.dispose();
   for (const p of m?.parts || []) if (!p.ground) p.material.dispose();
   if (old) { for (const x of old.materials) { for (const v of Object.values(x)) if (v?.isTexture) v.dispose(); x.dispose(); } old.release?.(); }
 }
@@ -197,7 +222,7 @@ export function applyLight() {
 // El color del sol y el mapa de sombras se cambian a la vez, para que nunca vayan descuadrados.
 let pending = null;
 baker.onUpdate = () => {
-  wake(200); lit.uBoot.value = baker.fresh ? 1 : 0;
+  wake(200); meterSoon(); lit.uBoot.value = baker.fresh ? 1 : 0;
   lit.tLight.value = baker.textures.light; lit.tSunVis.value = baker.textures.sun; lit.uAO.value = S.get('ao');
   if (pending) {
     lit.uSunDir.value.copy(pending.dir); lit.uSunE.value.copy(pending.E); pending.sh.forEach((v, i) => lit.uSH.value[i].copy(v)); lit.uOpen.value.set(...pending.open);

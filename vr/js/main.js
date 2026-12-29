@@ -5,7 +5,7 @@ import { mount, onFrame, renderer, moving } from './view/viewer.js';
 import * as W from './view/world.js';
 import * as nav from './view/nav.js';
 import * as lamps from './view/lamps.js';
-import './view/still.js';
+if (!S.LITE) import('./view/still.js');
 import * as drive from './drive.js';
 import { extensionOf, FORMATS, CLOSED } from './formats/index.js';
 import { sunDirection } from './light/sky.js';

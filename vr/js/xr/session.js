@@ -137,7 +137,7 @@ export function home() {
 const spot = new THREE.Vector3(0, 0, 3);
 
 // ---------- Bucle ----------
-const dummy = new THREE.Object3D(); let late = 0, best = 0.02;
+const dummy = new THREE.Object3D(); let late = 0, best = 0.02, beat = 0;
 onFrame((dt, xr) => {
   if (!xr) { marker.visible = false; return; }
   if (settle && --settle === 0) home();                    // en el primer fotograma aún no hay cabeza
@@ -157,8 +157,9 @@ onFrame((dt, xr) => {
   }
   marker.visible = show;
   // Profundidad en las unidades de quien mira.
-  const f = W.fitDepth(camera, 0.3), s = player.scale.x; if (f) { const n = THREE.MathUtils.clamp(f.near / s, 0.02, 0.06), far = Math.max(20, f.far / s); if (Math.abs(n / camera.near - 1) > 0.1 || Math.abs(far / camera.far - 1) > 0.1) { camera.near = n; camera.far = far; } }
+  const f = beat++ % 12 ? null : W.fitDepth(camera, 0.3), s = player.scale.x; if (f) { const n = THREE.MathUtils.clamp(f.near / s, 0.02, 0.06), far = Math.max(20, f.far / s); if (Math.abs(n / camera.near - 1) > 0.1 || Math.abs(far / camera.far - 1) > 0.1) { camera.near = n; camera.far = far; } }
   // La luz se calcula con lo que le sobra a cada fotograma: antes que nada, que no haya tirones.
+  if (S.LITE) { if (dt < 0.03 || beat % 4 === 0) W.baker.step(0); return; }
   best = Math.min(best * 1.003, Math.max(dt, 0.005)); late = late * 0.9 + (dt > best * 1.5 ? 0.1 : 0); const k = W.baker; k.cap = THREE.MathUtils.clamp(k.cap * (late > 0.12 ? 0.85 : 1.01), 2e5, 6e6); k.budget = Math.min(k.budget, k.cap); k.step(best * 1150);
 });
 
@@ -181,11 +182,11 @@ export async function initVR(button, actions) {
 }
 renderer.xr.addEventListener('sessionstart', async () => {
   session = renderer.xr.getSession(); if (S.get('nav') === 'walk') { S.set({ nav: 'orbit' }); } nav.orbit.enabled = false; view.p.copy(camera.position); view.q.copy(camera.quaternion); S.set({ presenting: true, placing: false, lamp: null }); settle = 3; W.baker.cap = 6e5;
-  try { renderer.xr.setFoveation(S.get('quality') === 'low' ? 0.6 : 0.3); } catch { /* no soportado */ }
+  try { renderer.xr.setFoveation(S.LITE ? 1 : S.get('quality') === 'low' ? 0.6 : 0.3); } catch { /* no soportado */ }
   session.addEventListener('end', () => {
     session = null; held = []; for (const i of inputs) { i.lamp = null; i.grabbing = i.pointing = false; } player.position.set(0, 0, 0); player.rotation.set(0, 0, 0); player.scale.setScalar(1); marker.visible = false; W.baker.cap = 6e7;
     camera.position.copy(view.p); camera.quaternion.copy(view.q); camera.scale.set(1, 1, 1); camera.fov = 45; S.set({ presenting: false, hz: 0, elevation: 0, playerScale: 1 }); nav.orbit.enabled = true; dispatchEvent(new Event('resize')); if (W.model) nav.frame(false);
   });
-  // Las Quest arrancan a 72 Hz aunque den más: hay que pedirlo.
-  const r = session.supportedFrameRates; if (r?.length && session.updateTargetFrameRate) { const top = Math.max(...r); try { await session.updateTargetFrameRate(top); } catch { /* se queda como estaba */ } if (session) S.set({ hz: Math.round(session.frameRate || top) }); }
+  // En las propias gafas, 72 Hz fijos: vale más un ritmo que nunca falla que uno alto a trompicones.
+  const r = session.supportedFrameRates; if (r?.length && session.updateTargetFrameRate) { const top = S.LITE ? Math.min(...r.filter(x => x >= 72), Math.max(...r)) : Math.max(...r); try { await session.updateTargetFrameRate(top); } catch { /* se queda como estaba */ } if (session) S.set({ hz: Math.round(session.frameRate || top) }); }
 });

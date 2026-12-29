@@ -77,7 +77,7 @@ export const TRACE = /* glsl */`
 `;
 
 // Posición y normal de cada texel del atlas.
-const surfaceVS = /* glsl */`
+export const surfaceVS = /* glsl */`
   precision highp float;
   in vec3 position, normal; in vec2 lm; in vec2 uv; in vec3 color;
   uniform vec2 uShift, uOrigin; uniform float uSpan, uPoint, uPointSize;
@@ -134,7 +134,7 @@ const SUN = /* glsl */`
     // En el canto de una cara no se sale de ella: si no, se colaría el sol del otro lado.
     ivec2 lim = textureSize(tPos, 0) - 1;
     vec3 xp = side(p, ivec2(1, 0), lim, P), xm = side(p, ivec2(-1, 0), lim, P), yp = side(p, ivec2(0, 1), lim, P), ym = side(p, ivec2(0, -1), lim, P);
-    mat3 B = basis(uSun); vec2 r = jitter(p + uSeed, 1), q = jitter(p + uSeed, 2); float lit = 0.0; Hit h;
+    mat3 B = basis(uSun); vec2 r = spread(p + uSeed, 1), q = spread(p + uSeed, 2); float lit = 0.0; Hit h;
     for (int i = 0; i < uCount; i++) {
       vec2 a = seq(r, i), b = seq(q, i) - 0.5; float m = sqrt(a.x) * uRadius, f = a.y * 6.2831853;
       vec3 d = normalize(uSun + B[0] * (m * cos(f)) + B[1] * (m * sin(f)));
@@ -248,6 +248,14 @@ const COPY = /* glsl */`
         float k = 1.0 / float(x * x + y * y); s += texelFetch(tIn, q, 0).r * k; w += k;
       }
       if (w > 0.0) v = s / w;
+    } else if (uScale > 1) {
+      // Cada texel del borde lleva su propio error y el borde queda mordido: se promedia con los de al lado.
+      float a = 1.0, b = 0.0; for (int i = 0; i < 9; i++) { float t = texelFetch(tIn, clamp(p + ivec2(i % 3 - 1, i / 3 - 1) * 2, ivec2(0), lim), 0).r; a = min(a, t); b = max(b, t); }
+      if (a != b) {
+        const float K[3] = float[3](6.0, 4.0, 1.0); float s = 0.0, w = 0.0;
+        for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) { ivec2 q = p + ivec2(x, y); if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, lim)) || !seen(q)) continue; float k = K[abs(x)] * K[abs(y)]; s += texelFetch(tIn, q, 0).r * k; w += k; }
+        v = s / w;
+      }
     }
     color = vec4(v, 0.0, 0.0, 1.0);
   }`;
@@ -257,7 +265,7 @@ const MASK = `precision highp float; uniform sampler2D tIn, tPos; out vec4 color
 // rellenan el borde de cada trozo para que el filtrado no lea vacío. La prueba de profundidad
 // descarta de entrada los píxeles ya pintados, así que esas otras pasadas salen casi gratis.
 const SHIFTS = [[0, 0], [0, .5], [0, -.5], [.5, 0], [-.5, 0], [.5, .5], [-.5, .5], [.5, -.5], [-.5, -.5], [0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [-1, 1], [1, -1], [-1, -1]];
-const ONCE = { depthTest: true, depthWrite: true, depthFunc: THREE.LessDepth };
+export const ONCE = { depthTest: true, depthWrite: true, depthFunc: THREE.LessDepth };
 
 export const QUALITY = {
   high: { atlas: 2048, sun: 4, sunRays: 24, final: 32, stages: 5 },
@@ -265,10 +273,10 @@ export const QUALITY = {
   low: { atlas: 1024, sun: 2, sunRays: 12, final: 24, stages: 5 },
 };
 
-const raw = (vertexShader, fragmentShader, uniforms, extra) => new THREE.RawShaderMaterial({
+export const raw = (vertexShader, fragmentShader, uniforms, extra) => new THREE.RawShaderMaterial({
   glslVersion: THREE.GLSL3, vertexShader, fragmentShader, uniforms, depthTest: false, depthWrite: false, blending: THREE.NoBlending, side: THREE.DoubleSide, ...extra });
-const rawQuadVS = `precision highp float; in vec3 position; in vec2 uv; ${quadVS}`;
-const U = (value) => ({ value });
+export const rawQuadVS = `precision highp float; in vec3 position; in vec2 uv; ${quadVS}`;
+export const U = (value) => ({ value });
 
 /** Contornos de las caras finas o con puntas agudas, donde no cae ningún píxel del mapa de luz: sin ellos saldrían en negro. */
 function slivers(geometry, R) {
@@ -321,10 +329,14 @@ export class Baker {
     this.mCopy = raw(rawQuadVS, COPY, { tIn: U(null), tMask: U(null), uOffset: U(new THREE.Vector2()), uScale: U(1), uFlat: U(0) });
     this.mMask = raw(rawQuadVS, MASK, { tIn: U(null), tPos: U(null) });
     // Los programas se compilan aparte mientras se descarga el modelo, sin congelar la página.
-    this.mAlbedo = this.albedoMaterial({}); this.compiled = false; this.fine = { gain: 4, fade: 0.5, steps: [1, 2, 4, 8] }; const warm = new THREE.Scene();
-    for (const m of [this.mSurface, this.mAlbedo, this.mSun, this.mGather, this.mFilter, this.mBury, this.mCopy, this.mMask]) warm.add(new THREE.Mesh(this.tri.geometry, m));
-    renderer.compileAsync(warm, this.cam).then(() => { this.compiled = true; });
+    this.mAlbedo = this.albedoMaterial({}); this.compiled = false; this.shifts = SHIFTS; this.fine = { gain: 4, fade: 0.5, steps: [1, 2, 4, 8] };
+    if (new.target === Baker) this.warm([this.mSurface, this.mAlbedo, this.mSun, this.mGather, this.mFilter, this.mBury, this.mCopy, this.mMask]);
   }
+
+  warm(list, draw = false) { const s = new THREE.Scene(); for (const m of list) s.add(new THREE.Mesh(this.tri.geometry, m)); this.renderer.compileAsync(s, this.cam).then(() => {
+      // La gráfica termina de preparar cada programa la primera vez que pinta con él: mejor ahora que a mitad de un paseo.
+      if (draw) { const t = new THREE.WebGLRenderTarget(1, 1); this.guarded(() => { this.renderer.setRenderTarget(t); for (const o of s.children) { o.frustumCulled = false; this.renderer.render(o, this.cam); } }); t.dispose(); } this.compiled = true;
+    }); }
 
   target(w, type, format, linear, count = 1, depthBuffer = false) {
     const f = linear ? THREE.LinearFilter : THREE.NearestFilter;
@@ -360,6 +372,19 @@ export class Baker {
     this.tileSize = Math.min(1024, H);
     this.tileSurf = this.target(this.tileSize, F, C, false, 2, true); this.tileSurf.textures[1].type = HF;
     this.targets = [this.surf, this.albedo, ...this.acc, ...this.pp, this.sunLo, this.sunHi, this.tileSurf, this.mask, this.buried];
+    this.collect(parts, R);
+    this.guarded(() => {
+      this.surface(this.surf, 0, 0, 1, R, 1);
+      for (const t of this.pp) { this.renderer.setRenderTarget(t); this.renderer.clear(); }
+    });
+    this.setAlbedo();
+    this.mFilter.uniforms.tPos.value = this.surf.textures[0]; this.mFilter.uniforms.tNrm.value = this.surf.textures[1];
+    this.textures = { light: this.pp[0].texture, sun: this.sunLo.texture };
+    this.ready = this.fresh = true; this.quick = false;
+  }
+
+  /** Las mismas caras tres veces: como superficie, como puntos (muestras por vértice) y como contornos finos. */
+  collect(parts, R) {
     this.stage = new THREE.Scene(); this.points = new THREE.Scene(); this.lines = new THREE.Scene(); this.pointGeos = [];
     for (const { geometry } of parts) {
       const m = new THREE.Mesh(geometry, this.mSurface); m.frustumCulled = false; this.stage.add(m);
@@ -369,14 +394,6 @@ export class Baker {
       const lg = new THREE.BufferGeometry(); for (const k in geometry.attributes) lg.setAttribute(k, geometry.attributes[k]); lg.setIndex(new THREE.BufferAttribute(thin, 1));
       for (const ln of [new THREE.LineSegments(lg, this.mSurface), new THREE.Points(lg, this.mSurface)]) { ln.frustumCulled = false; this.lines.add(ln); } this.pointGeos.push(lg);
     }
-    this.guarded(() => {
-      this.surface(this.surf, 0, 0, 1, R, 1);
-      for (const t of this.pp) { this.renderer.setRenderTarget(t); this.renderer.clear(); }
-    });
-    this.setAlbedo();
-    this.mFilter.uniforms.tPos.value = this.surf.textures[0]; this.mFilter.uniforms.tNrm.value = this.surf.textures[1];
-    this.textures = { light: this.pp[0].texture, sun: this.sunLo.texture };
-    this.ready = this.fresh = true; this.quick = false;
   }
 
   /** Ejecuta pasadas propias sin que se entere el resto (cámara de las gafas incluida). */
@@ -407,7 +424,7 @@ export class Baker {
     r.setRenderTarget(target); r.clear();
     if (this.prep.vertexRows) { u.uPoint.value = 1; r.render(points, this.cam); }
     u.uPoint.value = 0;
-    for (const [x, y] of SHIFTS) { u.uShift.value.set(x, y).multiplyScalar(span / px); r.render(stage, this.cam); }
+    for (const [x, y] of this.shifts) { u.uShift.value.set(x, y).multiplyScalar(span / px); r.render(stage, this.cam); }
     if (lines.children.length) { u.uPoint.value = 2; u.uShift.value.set(0, 0); r.render(lines, this.cam); }
   }
 

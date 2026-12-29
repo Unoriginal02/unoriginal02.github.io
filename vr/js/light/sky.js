@@ -148,6 +148,8 @@ export class Sky {
 
   /** @param {{mode:'sky'|'studio', hour:number, north:number, sun:number, sky:number}} s */
   update(s) {
+    // Mover una lámpara no cambia el cielo: no hay que volver a pintarlo.
+    const key = JSON.stringify(s); if (key === this.key) return; this.key = key;
     const studio = s.mode === 'studio', u = this.mat.uniforms;
     if (studio) {
       const a = (s.north + 38) * Math.PI / 180, el = 48 * Math.PI / 180;
