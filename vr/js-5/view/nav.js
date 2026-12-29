@@ -64,7 +64,7 @@ addEventListener('keyup', (e) => keys.delete(e.code)); addEventListener('blur', 
 const turn = (dx, dy, k) => { look.yaw -= dx * k; look.pitch = THREE.MathUtils.clamp(look.pitch - dy * k, -1.5, 1.5); wake(); };
 const fingers = new Map(); let step = 0;
 el.addEventListener('pointerdown', (e) => {
-  if (S.get('nav') !== 'walk' || S.get('placing')) return; fingers.set(e.pointerId, [e.clientX, e.clientY]);
+  if (S.get('nav') !== 'walk' || S.get('placing') || S.get('roofing')) return; fingers.set(e.pointerId, [e.clientX, e.clientY]);
   if (e.pointerType === 'mouse' && e.button === 0 && !document.pointerLockElement && !S.get('gizmo')) el.requestPointerLock?.()?.catch?.(() => {});
 });
 addEventListener('pointermove', (e) => {
@@ -77,12 +77,14 @@ for (const t of ['pointerup', 'pointercancel']) addEventListener(t, (e) => finge
 
 const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
 /** Lo que hay en la pantalla bajo un punto (o en el centro, si el ratón está capturado). */
-export function pick(e) {
+/** La línea de la mirada que pasa por el puntero. */
+export function aim(e) {
   const r = el.getBoundingClientRect(); if (document.pointerLockElement === el) ndc.set(0, 0); else ndc.set((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2);
-  camera.updateMatrixWorld(); ray.setFromCamera(ndc, camera); return W.cast(ray.ray.origin, ray.ray.direction);
+  camera.updateMatrixWorld(); ray.setFromCamera(ndc, camera); return ray.ray;
 }
+export function pick(e) { const r = aim(e); return W.cast(r.origin, r.direction); }
 el.addEventListener('dblclick', (e) => {
-  if (S.get('placing') || !W.model) return; const h = pick(e); if (!h) return;
+  if (S.get('placing') || S.get('roofing') || !W.model) return; const h = pick(e); if (!h) return;
   if (S.get('nav') === 'walk') { const y = h.normal.y > 0.5 ? h.point.y : W.floorBelow(h.point.clone().addScaledVector(h.normal, 0.35)); if (y !== null) walkTo(h.point.addScaledVector(h.normal, h.normal.y > 0.5 ? 0 : 0.35).setY(y)); }
   else { const d = camera.position.distanceTo(h.point); v.copy(camera.position).sub(h.point).normalize(); fly(h.point.clone().addScaledVector(v, Math.max(d * 0.55, W.model.prep.diag * 0.02)), h.point, true); }
 });

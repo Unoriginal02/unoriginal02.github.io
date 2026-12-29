@@ -80,8 +80,9 @@ input[type="range"]::-moz-range-thumb { width: 16px; height: 16px; border: 0; bo
 #lamps li.open { background: var(--well); padding-bottom: 8px; margin-block: 6px; }
 #lamps .name { width: 100%; display: flex; align-items: center; gap: 9px; background: none; padding: 9px 0; text-align: left; }
 #lamps .name::before { content: ""; width: 12px; height: 12px; border-radius: 50%; background: var(--c); box-shadow: 0 0 0 1px rgb(18 23 27 / .25); }
-#addLamp { width: 100%; margin-top: 8px; } #addLamp[aria-pressed="true"] { background: var(--sun); }
-#lamps .remove { background: none; padding: 6px 0; color: var(--bad); }
+#addLamp, #addRoof { width: 100%; margin-top: 8px; } #addLamp[aria-pressed="true"], #addRoof[aria-pressed="true"] { background: var(--sun); }
+#roofs li { display: flex; align-items: center; justify-content: space-between; }
+#lamps .remove, #roofs .remove { background: none; padding: 6px 0; color: var(--bad); }
 
 /* ---------- Barra ---------- */
 #bar { position: fixed; z-index: 2; left: 50%; bottom: var(--gap); transform: translateX(-50%); display: flex; align-items: center; gap: 14px; padding: 8px 12px; overflow: hidden; }

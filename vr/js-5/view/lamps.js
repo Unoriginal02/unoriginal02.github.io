@@ -49,10 +49,11 @@ const bulbUnder = (e) => { const r = el.getBoundingClientRect(); ndc.set((e.clie
 el.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY, S.get('gizmo') || gizmo.axis]; });
 el.addEventListener('pointerup', (e) => {
   if (!down || down[2] || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 5 || !W.model || e.button) return;
+  if (S.get('roofing')) return;
   if (S.get('placing')) { const h = pick(e); if (h) { placeAt(h.point, h.normal); S.set({ placing: false }); } return; }
   if (document.pointerLockElement) return; const i = bulbUnder(e); if (i !== S.get('lamp')) S.set({ lamp: i });
 });
-addEventListener('keydown', (e) => { if (/^(INPUT|SELECT)$/.test(e.target.tagName) && e.target.type !== 'range') return; const i = S.get('lamp'); if (e.code === 'Escape') S.set({ placing: false, lamp: null }); if ((e.code === 'Delete' || e.code === 'Backspace') && i !== null) remove(i); });
+addEventListener('keydown', (e) => { if (/^(INPUT|SELECT)$/.test(e.target.tagName) && e.target.type !== 'range') return; const i = S.get('lamp'); if (e.code === 'Escape') S.set({ placing: false, roofing: false, lamp: null }); if ((e.code === 'Delete' || e.code === 'Backspace') && i !== null) remove(i); });
 
 const c = new THREE.Vector3(), q = new THREE.Quaternion();
 onFrame((dt, xr) => {
