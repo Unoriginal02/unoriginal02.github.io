@@ -57,3 +57,8 @@ archivos del ordenador.
 | `js/view` | Escena, cámara, paseo y lámparas |
 | `js/xr` | Realidad virtual |
 | `vendor` | Librerías; se actualizan con `node tools/vendor.mjs` |
+
+## Publicar
+
+Sube el número en `js/version.js` y ejecuta `node tools/publicar.mjs <carpeta vr de la web>`. El código de cada
+versión va en su propia carpeta, para que el navegador no mezcle archivos nuevos con otros guardados.
