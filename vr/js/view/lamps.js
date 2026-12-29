@@ -40,7 +40,7 @@ let moving = null;
 function attach() { const i = S.get('lamp'), b = i === null || S.get('presenting') ? null : bulbs[i]; if (b) gizmo.attach(b); else gizmo.detach(); }
 gizmo.addEventListener('dragging-changed', (e) => { orbit.enabled = !e.value && S.get('nav') === 'orbit'; S.set({ gizmo: e.value }); if (!e.value) W.remember(); });
 gizmo.addEventListener('objectChange', () => { const l = W.lamps[S.get('lamp')]; if (l) { l.position.copy(gizmo.object.position); changed(false); } });
-gizmo.addEventListener('change', wake);
+gizmo.addEventListener('change', () => wake());
 S.on(['lamp', 'presenting'], () => { attach(); wake(); });
 
 const el = renderer.domElement, ray = new THREE.Raycaster(), ndc = new THREE.Vector2(); let down = null;

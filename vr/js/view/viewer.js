@@ -29,7 +29,9 @@ function resize() {
   renderer.setSize(w, h); camera.aspect = w / h; camera.updateProjectionMatrix(); wake();
 }
 // Si nada cambia no se pinta: el portátil no se calienta por tener el visor abierto.
-let awake = 0, moved = 0; export const moving = () => performance.now() - moved < 350; export const wake = () => { awake = performance.now() + 500; };
+let awake = 0, moved = 0; export const moving = () => performance.now() - moved < 350; export const wake = (ms = 500) => { awake = Math.max(awake, performance.now() + ms); };
+/** Qué hacer cuando todo está quieto: lo rellena still.js. */
+export const idle = { step: () => false }; let shots = 0;
 const seen = new THREE.Matrix4();
 let last = performance.now();
 function tick(now) {
@@ -37,7 +39,8 @@ function tick(now) {
   const xr = renderer.xr.isPresenting;
   for (const fn of frame) fn(dt, xr);
   camera.updateMatrixWorld(); if (!camera.matrixWorld.equals(seen)) { seen.copy(camera.matrixWorld); moved = now; wake(); }
-  if (!xr && now > awake) return;
+  if (!xr && now > awake) { if (shots >= 0) shots = idle.step(shots) ? shots + 1 : shots && -1; return; }
+  shots = 0;
   renderer.render(scene, camera);
   for (const fn of after) fn(dt, xr);
 }
@@ -79,6 +82,6 @@ onAfter((dt, xr) => {
   current *= Math.exp(Math.log(goal / current) * Math.min(1, dt * 3.2));
   renderer.toneMappingExposure = current * 2 ** S.get('exposure');
 });
-S.on(['exposure', 'ao', 'ground', 'clay', 'presenting'], wake);
+S.on(['exposure', 'ao', 'ground', 'clay', 'presenting'], () => wake());
 /** Lo que no debe contar al medir (paneles, lámparas, ayudas). */
 export const hooks = { ready: () => true, before: () => {}, after: () => {} };

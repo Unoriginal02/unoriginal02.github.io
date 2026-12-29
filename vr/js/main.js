@@ -5,6 +5,7 @@ import { mount, onFrame, renderer, moving } from './view/viewer.js';
 import * as W from './view/world.js';
 import * as nav from './view/nav.js';
 import * as lamps from './view/lamps.js';
+import './view/still.js';
 import * as drive from './drive.js';
 import { extensionOf, FORMATS, CLOSED } from './formats/index.js';
 import { sunDirection } from './light/sky.js';
@@ -142,7 +143,7 @@ S.on(['placing', 'nav'], hint); let bar = -1;
 let touched = 0; for (const e of ['pointermove', 'pointerdown', 'wheel', 'keydown']) addEventListener(e, () => { touched = performance.now(); }, { capture: true, passive: true });
 onFrame((dt, xr) => {
   const p = W.baker.progress; if (Math.abs(p - bar) > 0.004) { bar = p; $('progress').style.transform = `scaleX(${p})`; $('progress').style.opacity = p >= 1 ? 0 : 1; S.set({ progress: Math.round(p * 100) / 100 }); }
-  if (!xr) W.baker.step(moving() || S.get('animating') && W.model?.mixer ? 19 : performance.now() - touched < 600 ? 45 : 100);
+  if (!xr) W.baker.step(moving() || S.get('animating') && W.model?.mixer ? 19 : performance.now() - touched < 600 ? 45 : 60);
 });
 
 mount($('view')); initVR($('vr'), { catalog, go, openModel, turn });

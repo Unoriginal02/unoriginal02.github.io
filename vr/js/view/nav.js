@@ -9,7 +9,7 @@ const el = renderer.domElement;
 export const EYE = 1.65;
 export const orbit = new OrbitControls(camera, el);
 orbit.enableDamping = true; orbit.dampingFactor = 0.09; orbit.zoomToCursor = true; orbit.screenSpacePanning = true;
-orbit.addEventListener('change', wake);
+orbit.addEventListener('change', () => wake());
 
 const v = new THREE.Vector3(), w = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
 let flight = null;

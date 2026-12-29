@@ -269,7 +269,8 @@ export function prepare(groups, opts, progress = () => {}) {
       const k = ix[(order[start + i] - t0) * 3 + e] * 3, u = p[k] * ux + p[k + 1] * uy + p[k + 2] * uz, v = p[k] * vx + p[k + 1] * vy + p[k + 2] * vz;
       q[i * 6 + e * 2] = u; q[i * 6 + e * 2 + 1] = v; if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v;
     }
-    const N = Math.min(512, Math.ceil(64 + Math.sqrt(n) * 12)), k = (N - 1) / (Math.max(u1 - u0, v1 - v0) || 1); let w = start; turn++;
+    // En una malla densa las caras son menudas y parejas: con menos casillas por cara se ve lo mismo.
+    const N = Math.min(512, Math.ceil(T > 1.5e5 ? 12 + Math.sqrt(n) * 5 : 64 + Math.sqrt(n) * 12)), k = (N - 1) / (Math.max(u1 - u0, v1 - v0) || 1); let w = start; turn++;
     const stamp = turn; if (stamp === 1) cells.fill(0);
     for (let i = 0; i < n; i++) {
       const o = i * 6, x0 = (q[o] - u0) * k, y0 = (q[o + 1] - v0) * k, x1 = (q[o + 2] - u0) * k, y1 = (q[o + 3] - v0) * k, x2 = (q[o + 4] - u0) * k, y2 = (q[o + 5] - v0) * k;
@@ -512,14 +513,20 @@ export function prepare(groups, opts, progress = () => {}) {
   let gpu = null;
   if (bvh) {
     const root = bvh._roots[0], f32 = new Float32Array(root), u32 = new Uint32Array(root), u16 = new Uint16Array(root);
-    const nodes = root.byteLength / 32, rows = (n) => Math.max(1, Math.ceil(n / TEX_W));
-    const nd = new Float32Array(TEX_W * rows(nodes * 2) * 4);
-    for (let i = 0; i < nodes; i++) {
-      const o = i * 8, leaf = u16[i * 16 + 15] === 0xffff;
-      for (let a = 0; a < 3; a++) { nd[i * 8 + a] = f32[o + a]; nd[i * 8 + 4 + a] = f32[o + 3 + a]; }
-      nd[i * 8 + 3] = leaf ? -(u32[o + 6] + 1) : i + u32[o + 6];     // hoja: primer triángulo; rama: hijo derecho
-      nd[i * 8 + 7] = leaf ? u16[i * 16 + 14] : u32[o + 7];          // hoja: cuántos; rama: eje de corte
-    }
+    const nodes = root.byteLength / 32, rows = (n) => Math.max(1, Math.ceil(n / TEX_W)), isLeaf = (i) => u16[i * 16 + 15] === 0xffff;
+    // Cada rama guarda juntas las cajas de sus DOS hijos, en enteros de 16 bits: un texel por hijo.
+    // Así cada paso del rayo lee la mitad y sabe cuál está más cerca antes de bajar.
+    const slot = new Int32Array(nodes); let inner = 0; for (let i = 0; i < nodes; i++) slot[i] = isLeaf(i) ? -1 : inner++;
+    const lone = !inner; if (lone) inner = 1;
+    const nd = new Uint32Array(TEX_W * rows(inner * 2) * 4), lo = [0, 1, 2].map(k => f32[k]), step = [0, 1, 2].map(k => Math.max(f32[3 + k] - f32[k], diag * 1e-6) / 65000);
+    for (let k = 0; k < 3; k++) lo[k] -= step[k] * 200;
+    const child = (w, i) => {
+      const o = i * 8, q = (k, up) => { const v = (f32[o + k + (up ? 3 : 0)] - lo[k]) / step[k]; return Math.max(0, Math.min(65535, up ? Math.ceil(v + 0.05) : Math.floor(v - 0.05))); };
+      nd[w] = (q(0, 0) | (q(1, 0) << 16)) >>> 0; nd[w + 1] = (q(2, 0) | (q(0, 1) << 16)) >>> 0; nd[w + 2] = (q(1, 1) | (q(2, 1) << 16)) >>> 0;
+      nd[w + 3] = isLeaf(i) ? (0x80000000 | u32[o + 6]) >>> 0 : slot[i];          // hoja: primer triángulo; rama: su sitio
+    };
+    if (lone) { child(0, 0); nd.set([0xffffffff, 0xffff, 0, 0x80000000], 4); }
+    else for (let i = 0; i < nodes; i++) if (slot[i] >= 0) { child(slot[i] * 8, i + 1); child(slot[i] * 8 + 4, i + u32[i * 8 + 6]); }
     const ind = bvh._indirectBuffer;
     const tri = new Float32Array(TEX_W * rows(count * 3) * 4), lms = new Float32Array(TEX_W * rows(count * 3) * 4);
     for (let i = 0; i < count; i++) {
@@ -536,7 +543,8 @@ export function prepare(groups, opts, progress = () => {}) {
         lms[o + e * 4 + 2] = x; lms[o + e * 4 + 3] = y;
       }
     }
-    gpu = { nodes: nd, tris: tri, lms };
+    for (let i = 0; i < nodes; i++) if (isLeaf(i)) tri[(u32[i * 8 + 6] + u16[i * 16 + 14] - 1) * 12 + 7] = 1;     // el último de su hoja
+    gpu = { nodes: nd, tris: tri, lms, lo, step };
   }
 
   return {

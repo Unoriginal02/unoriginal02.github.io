@@ -5,6 +5,7 @@ import * as THREE from '../lib.js';
 
 export const lit = {
   tLight: { value: null }, tSunVis: { value: null },
+  tSunPix: { value: null }, uSunPix: { value: 0 },          // sol calculado por píxel, con la cámara quieta (still.js)
   uSunDir: { value: new THREE.Vector3(0, 1, 0) }, uSunE: { value: new THREE.Color() },
   uSH: { value: Array.from({ length: 9 }, () => new THREE.Vector3()) },
   uAO: { value: 0.5 }, uBoot: { value: 0 }, uOpen: { value: new THREE.Vector3() },
@@ -19,6 +20,7 @@ IncidentLight directLight;
 #endif
 vec4 bakedL = vSample > 0.5 ? vBaked : texture2D( tLight, vLm );
 float bakedSun = vSample > 0.5 ? vSunV : texture2D( tSunVis, vLm ).r;
+if ( uSunPix > 0.5 ) { vec2 exact = texelFetch( tSunPix, ivec2( gl_FragCoord.xy ), 0 ).rg; if ( abs( exact.y - geometryPosition.z ) < 0.004 * abs( geometryPosition.z ) ) bakedSun = exact.x; }
 // Lo que queda dentro de un macizo no se ve nunca, salvo por una rendija entre dos caras:
 // ahí se pone una luz media para que no asome como un punto negro.
 float buried = step( bakedL.a, -0.6 ); bakedL = mix( bakedL, vec4( uOpen * 0.7 + uSunE * 0.25, 1.0 ), buried ); bakedL.a = max( bakedL.a, 0.0 );
@@ -63,6 +65,7 @@ uniform sampler2D tLight; uniform sampler2D tSunVis; uniform vec3 uOpen; uniform
   varying vec3 vWorld;
 #endif`;
 const fragmentPars = /* glsl */`
+uniform highp sampler2D tSunPix; uniform float uSunPix;
 uniform sampler2D tLight; uniform sampler2D tSunVis; uniform vec3 uSunDir; uniform vec3 uSunE; uniform vec3 uSH[ 9 ]; uniform float uAO; uniform float uBoot; uniform vec3 uOpen; uniform vec4 uFade;
 centroid varying vec2 vLm; varying float vSample; varying vec4 vBaked; varying float vSunV;
 #ifdef LIT_GROUND

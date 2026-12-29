@@ -146,6 +146,7 @@ function litMaterial(src, kind, twoSided, index) {
   if (kind.kind === 'glass') { if (m.transmission) { m.opacity = Math.max(0.08, 1 - m.transmission * 0.9); m.transmission = 0; } m.transparent = true; m.depthWrite = false; m.roughness = Math.min(m.roughness, 0.15); m.envMapIntensity = 1; }
   else if (kind.kind === 'cutout') { if (!m.alphaTest) m.alphaTest = 0.35; if (!m.alphaMap && src.userData.maybeAlpha) m.transparent = false; }
   else if (m.opacity <= 0) { m.opacity = 1; m.transparent = false; } else m.transparent = false;
+  for (const t of Object.values(m)) if (t?.isTexture && t.anisotropy < 8) { t.anisotropy = 8; t.needsUpdate = !!t.image; }      // nítidas también de lado
   // Dos materiales en el mismo plano: gana siempre el mismo, sin parpadeo.
   m.polygonOffset = true; m.polygonOffsetFactor = 0; m.polygonOffsetUnits = -(index % 24) * 2;
   return makeLit(m);
@@ -196,7 +197,7 @@ export function applyLight() {
 // El color del sol y el mapa de sombras se cambian a la vez, para que nunca vayan descuadrados.
 let pending = null;
 baker.onUpdate = () => {
-  wake(); lit.uBoot.value = baker.fresh ? 1 : 0;
+  wake(200); lit.uBoot.value = baker.fresh ? 1 : 0;
   lit.tLight.value = baker.textures.light; lit.tSunVis.value = baker.textures.sun; lit.uAO.value = S.get('ao');
   if (pending) {
     lit.uSunDir.value.copy(pending.dir); lit.uSunE.value.copy(pending.E); pending.sh.forEach((v, i) => lit.uSH.value[i].copy(v)); lit.uOpen.value.set(...pending.open);

@@ -10,12 +10,12 @@ import { quadVS } from './sky.js';
 
 export const MAX_LAMPS = 12;
 
-const TRACE = /* glsl */`
-  precision highp float; precision highp int; precision highp sampler2D;
-  uniform sampler2D tNodes, tTris, tLm, tAlbedo;
-  uniform float uEps;
+export const TRACE = /* glsl */`
+  precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
+  uniform usampler2D tNodes; uniform sampler2D tTris, tLm, tAlbedo;
+  uniform float uEps; uniform vec3 uLo, uStep3;
   vec4 at(sampler2D s, int i) { return texelFetch(s, ivec2(i & 2047, i >> 11), 0); }
-  struct Hit { float t; int tri; vec3 bc; float side; };
+  struct Hit { float t; int tri; vec3 bc; float side; vec3 g; };
 
   /** Coordenadas en el atlas del punto tocado. x > 2 = cara sin luz propia. */
   vec2 hitLm(Hit h) {
@@ -25,35 +25,38 @@ const TRACE = /* glsl */`
     return p * h.bc.x + q * h.bc.y + r * h.bc.z;
   }
 
+  /** Por dónde entra y sale el rayo de una caja. */
+  vec2 slab(uvec4 b, vec3 k, vec3 c) {
+    vec3 t0 = vec3(b.x & 65535u, b.x >> 16u, b.y & 65535u) * k + c, t1 = vec3(b.y >> 16u, b.z & 65535u, b.z >> 16u) * k + c, lo = min(t0, t1), hi = max(t0, t1);
+    return vec2(max(max(lo.x, lo.y), max(lo.z, 0.0)), min(min(hi.x, hi.y), hi.z) * 1.0000005);
+  }
   bool trace(vec3 o, vec3 d, float tmax, bool any, out Hit h) {
     d += vec3(lessThan(abs(d), vec3(1e-7))) * 1e-7;
-    vec3 inv = 1.0 / d;
-    int stack[40]; int sp = 0, node = 0; h.t = tmax; h.tri = -1;
+    vec3 inv = 1.0 / d, k = uStep3 * inv, c = (uLo - o) * inv;
+    uint stack[40]; int sp = 0; uint node = 0u; h.t = tmax; h.tri = -1;
     for (int guard = 0; guard < 4096; guard++) {
-      vec4 a = at(tNodes, node * 2), b = at(tNodes, node * 2 + 1);
-      vec3 t0 = (a.xyz - o) * inv, t1 = (b.xyz - o) * inv, lo = min(t0, t1), hi = max(t0, t1);
-      float n = max(max(lo.x, lo.y), max(lo.z, 0.0)), f = min(min(hi.x, hi.y), min(hi.z, h.t));
-      if (n <= f * 1.0000005) {
-        if (a.w >= 0.0) {
-          int left = node + 1, right = int(a.w);
-          bool fwd = d[int(b.w)] >= 0.0;
-          stack[sp++] = fwd ? right : left; node = fwd ? left : right;
-          continue;
-        }
-        int first = int(-a.w) - 1, last = first + int(b.w);
-        for (int i = first; i < last; i++) {
-          vec4 v0 = at(tTris, i * 3);
-          vec3 e1 = at(tTris, i * 3 + 1).xyz, e2 = at(tTris, i * 3 + 2).xyz;
-          vec3 g = cross(e1, e2); float det = -dot(d, g);
-          if (det == 0.0) continue;
-          float q = 1.0 / det; vec3 s = o - v0.xyz, m = cross(s, d);
-          float u = dot(e2, m) * q, v = -dot(e1, m) * q, t = dot(s, g) * q;
-          if (t > 0.0 && t < h.t && u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001) {
-            Hit k = Hit(t, i, vec3(1.0 - u - v, u, v), sign(det));
-            if (v0.w > 0.5) { vec2 lm = hitLm(k); if (lm.x < 2.0 && textureLod(tAlbedo, lm, 0.0).a < 0.5) continue; }
-            h = k;
-            if (any) return true;
+      if ((node >> 31u) == 0u) {
+        int at2 = int(node) * 2; ivec2 p = ivec2(at2 & 2047, at2 >> 11);
+        uvec4 a = texelFetch(tNodes, p, 0), b = texelFetch(tNodes, p + ivec2(1, 0), 0);
+        vec2 ta = slab(a, k, c), tb = slab(b, k, c);
+        bool ha = ta.x <= min(ta.y, h.t), hb = tb.x <= min(tb.y, h.t);
+        if (ha && hb) { bool first = ta.x <= tb.x; stack[sp++] = first ? b.w : a.w; node = first ? a.w : b.w; continue; }
+        if (ha) { node = a.w; continue; }
+        if (hb) { node = b.w; continue; }
+      } else {
+        for (int i = int(node & 0x7fffffffu); ; i++) {
+          vec4 v0 = at(tTris, i * 3), e1 = at(tTris, i * 3 + 1); vec3 e2 = at(tTris, i * 3 + 2).xyz;
+          vec3 g = cross(e1.xyz, e2); float det = -dot(d, g);
+          if (det != 0.0) {
+            float q = 1.0 / det; vec3 s = o - v0.xyz, m = cross(s, d);
+            float u = dot(e2, m) * q, v = -dot(e1.xyz, m) * q, t = dot(s, g) * q;
+            if (t > 0.0 && t < h.t && u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001) {
+              Hit n = Hit(t, i, vec3(1.0 - u - v, u, v), sign(det), g); bool solid = true;
+              if (v0.w > 0.5) { vec2 lm = hitLm(n); solid = lm.x >= 2.0 || textureLod(tAlbedo, lm, 0.0).a >= 0.5; }
+              if (solid) { h = n; if (any) return true; }
+            }
           }
+          if (e1.w > 0.5) break;
         }
       }
       if (sp == 0) break;
@@ -65,6 +68,10 @@ const TRACE = /* glsl */`
   vec3 unoct(vec2 e) { vec3 v = vec3(e, 1.0 - abs(e.x) - abs(e.y)); float t = max(-v.z, 0.0); v.x += v.x >= 0.0 ? -t : t; v.y += v.y >= 0.0 ? -t : t; return normalize(v); }
   uvec2 pcg(uvec2 v) { v = v * 1664525u + 1013904223u; v.x += v.y * 1664525u; v.y += v.x * 1664525u; v ^= v >> 16u; v.x += v.y * 1664525u; v.y += v.x * 1664525u; v ^= v >> 16u; return v; }
   vec2 jitter(ivec2 p, int k) { return vec2(pcg(uvec2(p) + uvec2(k * 7919, k * 104729)) >> 8u) / 16777216.0; }
+  // Los texels vecinos se reparten las direcciones en vez de sortearlas: al filtrar, cada uno
+  // aprovecha los rayos de los de al lado y bastan muchos menos para la misma limpieza.
+  int hilbert(ivec2 p) { int d = 0; p &= 63; for (int s = 32; s > 0; s >>= 1) { int x = (p.x & s) > 0 ? 1 : 0, y = (p.y & s) > 0 ? 1 : 0; d += s * s * ((3 * x) ^ y); if (y == 0) { if (x == 1) p = 63 - p; p = p.yx; } } return d; }
+  vec2 spread(ivec2 p, int k) { return fract(vec2(k) * vec2(0.3819660, 0.7236068) + float(hilbert(p + ivec2(k * 23, k * 41))) * vec2(0.4142135623730951, 0.7320508075688772)); }
   vec2 seq(vec2 s, int n) { return fract(s + float(n) * vec2(0.7548776662466927, 0.5698402909980532)); }
   mat3 basis(vec3 n) { float s = n.z >= 0.0 ? 1.0 : -1.0, a = -1.0 / (s + n.z), b = n.x * n.y * a; return mat3(vec3(1.0 + s * n.x * n.x * a, s * b, -s * n.x), vec3(b, s + n.y * n.y * a, -n.y), n); }
 `;
@@ -139,21 +146,21 @@ const SUN = /* glsl */`
 
 const GATHER = /* glsl */`
   ${TRACE}
-  uniform sampler2D tPos, tNrm, tAcc, tLight, tSunVis, tSky, tEmit;
+  uniform sampler2D tPos, tNrm, tAcc, tAcc2, tLight, tSunVis, tSky, tEmit;
   uniform vec3 uSun, uSunE; uniform float uAoR, uSpan, uHasEmit; uniform int uCount, uIndex, uLamps, uBounce;
   uniform vec4 uLampP[${MAX_LAMPS}]; uniform vec3 uLampC[${MAX_LAMPS}];
-  out vec4 color;
+  // Además de la luz media se guarda la media de sus cuadrados: de ahí sale cuánto ruido queda en cada punto.
+  layout(location = 0) out vec4 color; layout(location = 1) out vec4 square;
   vec3 skyAt(vec3 d) { return textureLod(tSky, vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5), 0.0).rgb; }
   // El ojo se adapta al azul del cielo: sin esto las sombras salen de color marino.
   vec3 soften(vec3 c) { return mix(c, vec3(dot(c, vec3(0.2126, 0.7152, 0.0722))), 0.5); }
-  vec3 faceN(int t) { return normalize(cross(at(tTris, t * 3 + 1).xyz, at(tTris, t * 3 + 2).xyz)); }
   void main() {
     ivec2 p = ivec2(gl_FragCoord.xy); vec4 P = texelFetch(tPos, p, 0);
-    if (P.w == 0.0) { color = vec4(0.0); return; }
+    square = vec4(0.0); if (P.w == 0.0) { color = vec4(0.0); return; }
     vec4 en = texelFetch(tNrm, p, 0); vec3 N = unoct(en.xy), G = unoct(en.zw), o = P.xyz + G * uEps;
-    mat3 B = basis(N); vec2 r = jitter(p, 3), r2 = jitter(p, 4), r3 = jitter(p, 5); vec4 sum = vec4(0.0); Hit h;
+    mat3 B = basis(N); vec2 r = spread(p, 0), r2 = spread(p, 1), r3 = jitter(p, 5); vec4 sum = vec4(0.0); float sq = 0.0; Hit h;
     for (int i = 0; i < uCount; i++) {
-      int n = uIndex + i; vec2 a = seq(r, n); float m = sqrt(a.x), f = a.y * 6.2831853;
+      vec3 was = sum.rgb; int n = uIndex + i; vec2 a = seq(r, n); float m = sqrt(a.x), f = a.y * 6.2831853;
       vec3 d = normalize(B[0] * (m * cos(f)) + B[1] * (m * sin(f)) + N * sqrt(1.0 - a.x));
       float below = dot(d, G); if (below < 0.0) d -= 2.0 * below * G;
       if (trace(o, d, uSpan, false, h)) {
@@ -161,7 +168,7 @@ const GATHER = /* glsl */`
         float k = clamp(h.t / uAoR, 0.0, 1.0); sum.a += k * (2.0 - k);
         if (uBounce == 1) {
           if (lm.x < 2.0) {
-            vec3 c = textureLod(tAlbedo, lm, 0.0).rgb, g = faceN(h.tri) * h.side;
+            vec3 c = textureLod(tAlbedo, lm, 0.0).rgb, g = normalize(h.g) * h.side;
             vec3 L = textureLod(tLight, lm, 0.0).rgb + uSunE * textureLod(tSunVis, lm, 0.0).r * max(dot(g, uSun), 0.0);
             sum.rgb += c * c * L;
             if (uHasEmit > 0.5) sum.rgb += textureLod(tEmit, lm, 0.0).rgb;
@@ -175,8 +182,10 @@ const GATHER = /* glsl */`
         float c = dot(v, N);
         if (c > 0.0 && dot(v, G) > 0.0 && !trace(o, v, l - uEps, true, h)) sum.rgb += uLampC[j] * c / max(l2, uLampP[j].w * uLampP[j].w) * float(uLamps);
       }
+      float l = min(dot(sum.rgb - was, vec3(0.3333)), 200.0); sq += l * l;
     }
     vec4 prev = uIndex > 0 ? texelFetch(tAcc, p, 0) : vec4(0.0);
+    square = vec4(((uIndex > 0 ? texelFetch(tAcc2, p, 0).r : 0.0) * float(uIndex) + sq) / float(uIndex + uCount), 0.0, 0.0, 1.0);
     color = (prev * float(uIndex) + sum) / float(uIndex + uCount);
   }`;
 
@@ -184,17 +193,19 @@ const GATHER = /* glsl */`
 // pegada a otra. Dan negro pegando a zonas con luz, y al interpolar ensuciarían la junta.
 const BURY = /* glsl */`
   precision highp float; precision highp int; precision highp sampler2D;
-  uniform sampler2D tIn, tPos, tNrm; out vec4 color;
+  uniform sampler2D tIn, tSq, tPos, tNrm; uniform float uN; layout(location = 0) out vec4 color; layout(location = 1) out vec4 noise;
   void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy), lim = textureSize(tIn, 0) - 1; vec4 P = texelFetch(tPos, p, 0), c = texelFetch(tIn, p, 0);
+    ivec2 p = ivec2(gl_FragCoord.xy), lim = textureSize(tIn, 0) - 1; vec4 P = texelFetch(tPos, p, 0), c = texelFetch(tIn, p, 0); noise = vec4(0.0);
     if (P.w > 0.0) {
-      vec4 n = texelFetch(tNrm, p, 0); float l = dot(c.rgb, vec3(0.3333)), m = 0.0;
+      vec4 n = texelFetch(tNrm, p, 0); float l = dot(c.rgb, vec3(0.3333)), m = 0.0, s = 0.0, w = 0.0;
       for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) {
         ivec2 q = p + ivec2(x, y); if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, lim))) continue;
         vec4 Q = texelFetch(tPos, q, 0), o = texelFetch(tNrm, q, 0);
         if (Q.w == 0.0 || distance(Q.xyz, P.xyz) > P.w * 5.0 || abs(o.x - n.x) + abs(o.y - n.y) > 0.12) continue;
-        vec4 v = texelFetch(tIn, q, 0); if (v.a > -0.6) m = max(m, dot(v.rgb, vec3(0.3333)));
+        vec4 v = texelFetch(tIn, q, 0); float k = dot(v.rgb, vec3(0.3333)); if (v.a > -0.6) m = max(m, k);
+        s += max(0.0, texelFetch(tSq, q, 0).r - k * k); w += 1.0;
       }
+      noise.r = sqrt(s / max(w, 1.0) / uN);
       if (l < m * (c.a < 0.7 ? 0.28 : 0.02)) c.a = -1.0;
     }
     color = c;
@@ -203,14 +214,14 @@ const BURY = /* glsl */`
 // Filtro que respeta esquinas: solo mezcla texels del mismo plano y realmente contiguos.
 const FILTER = /* glsl */`
   precision highp float; precision highp int; precision highp sampler2D;
-  uniform sampler2D tIn, tPos, tNrm; uniform int uStep; uniform float uSigma; out vec4 color;
+  uniform sampler2D tIn, tNoise, tPos, tNrm; uniform int uStep; uniform float uSigma, uFine, uSigmaA; out vec4 color;
   void main() {
     ivec2 p = ivec2(gl_FragCoord.xy), lim = textureSize(tIn, 0) - 1; vec4 P = texelFetch(tPos, p, 0);
     if (P.w == 0.0) { color = vec4(0.0); return; }
     vec4 c = texelFetch(tIn, p, 0), n = texelFetch(tNrm, p, 0), s = c; float w = 1.0;
     // Un texel enterrado (muros que se tocan) no tiene luz propia: toma la de sus vecinos vistos.
     bool buried = c.a < -0.6; if (buried) { s = vec4(0.0); w = 0.0; }
-    float lc = dot(c.rgb, vec3(0.3333)), reach = P.w * float(uStep) * 3.2;
+    float lc = dot(c.rgb, vec3(0.3333)), reach = P.w * float(uStep) * 3.2, own = uFine * texelFetch(tNoise, p, 0).r + 1e-5;
     const float K[3] = float[3](1.0, 0.6667, 0.1667);
     for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
       if (x == 0 && y == 0) continue;
@@ -218,7 +229,7 @@ const FILTER = /* glsl */`
       vec4 Q = texelFetch(tPos, q, 0); if (Q.w == 0.0 || distance(Q.xyz, P.xyz) > reach) continue;
       vec4 m = texelFetch(tNrm, q, 0); if (abs(m.x - n.x) + abs(m.y - n.y) > 0.12) continue;
       vec4 v = texelFetch(tIn, q, 0); if (v.a < -0.6) continue; float lv = dot(v.rgb, vec3(0.3333));
-      float k = K[abs(x)] * K[abs(y)]; if (!buried) k *= exp(-abs(lv - lc) / (uSigma * (0.5 * (lv + lc)) + 1e-5) - abs(v.a - c.a) / (uSigma * 0.5 + 1e-5));
+      float k = K[abs(x)] * K[abs(y)]; if (!buried) k *= uFine > 0.0 ? exp(-abs(lv - lc) / own - abs(v.a - c.a) / uSigmaA) : exp(-abs(lv - lc) / (uSigma * (0.5 * (lv + lc)) + 1e-5) - abs(v.a - c.a) / (uSigma * 0.5 + 1e-5));
       s += v * k; w += k;
     }
     color = w > 0.0 ? s / w : c;
@@ -242,14 +253,16 @@ const COPY = /* glsl */`
   }`;
 const MASK = `precision highp float; uniform sampler2D tIn, tPos; out vec4 color; void main() { ivec2 p = ivec2(gl_FragCoord.xy); color = vec4(texelFetch(tPos, p, 0).w == 0.0 || texelFetch(tIn, p, 0).a < -0.6 ? 1.0 : 0.0, 0.0, 0.0, 1.0); }`;
 
-// Desplazamientos con los que se pinta el atlas: el último es el centro, que manda; los demás
-// solo rellenan el borde de cada trozo para que el filtrado no lea vacío.
-const SHIFTS = [[-1, -1], [1, -1], [-1, 1], [1, 1], [-1, 0], [1, 0], [0, -1], [0, 1], [-.5, -.5], [.5, -.5], [-.5, .5], [.5, .5], [-.5, 0], [.5, 0], [0, -.5], [0, .5], [0, 0]];
+// Desplazamientos con los que se pinta el atlas: el primero es el centro, que manda; los demás solo
+// rellenan el borde de cada trozo para que el filtrado no lea vacío. La prueba de profundidad
+// descarta de entrada los píxeles ya pintados, así que esas otras pasadas salen casi gratis.
+const SHIFTS = [[0, 0], [0, .5], [0, -.5], [.5, 0], [-.5, 0], [.5, .5], [-.5, .5], [.5, -.5], [-.5, -.5], [0, 1], [0, -1], [1, 0], [-1, 0], [1, 1], [-1, 1], [1, -1], [-1, -1]];
+const ONCE = { depthTest: true, depthWrite: true, depthFunc: THREE.LessDepth };
 
 export const QUALITY = {
-  high: { atlas: 2048, sun: 4, sunRays: 24, final: 96, stages: 5 },
-  medium: { atlas: 2048, sun: 2, sunRays: 16, final: 64, stages: 5 },
-  low: { atlas: 1024, sun: 2, sunRays: 12, final: 64, stages: 5 },
+  high: { atlas: 2048, sun: 4, sunRays: 24, final: 32, stages: 5 },
+  medium: { atlas: 2048, sun: 2, sunRays: 16, final: 24, stages: 5 },
+  low: { atlas: 1024, sun: 2, sunRays: 12, final: 24, stages: 5 },
 };
 
 const raw = (vertexShader, fragmentShader, uniforms, extra) => new THREE.RawShaderMaterial({
@@ -269,35 +282,58 @@ function slivers(geometry, R) {
   return out.length ? new Uint32Array(out) : null;
 }
 
+/** Reparte caras, líneas o puntos (k índices cada uno) entre las n × n ventanas del atlas: cada ventana pinta solo lo suyo. */
+function bin(source, k, n, R, index = source.index?.array) {
+  const l = source.attributes.lm, total = index ? index.length : l.count, pad = 2 / R, start = new Uint32Array(n * n + 1); let out = null;
+  for (let pass = 0; pass < 2; pass++) {
+    for (let t = 0; t < total; t += k) {
+      let x0 = 9, y0 = 9, x1 = -9, y1 = -9; const point = l.getX(index ? index[t] : t) < 0; if (point !== (k === 1 && !index)) continue;
+      for (let e = 0; e < k; e++) { const v = index ? index[t + e] : t, x = Math.abs(l.getX(v)), y = Math.abs(l.getY(v)); if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      const X1 = Math.min(n - 1, Math.floor((x1 + pad) * n)), Y1 = Math.min(n - 1, Math.floor((y1 + pad) * n));
+      for (let y = Math.max(0, Math.floor((y0 - pad) * n)); y <= Y1; y++) for (let x = Math.max(0, Math.floor((x0 - pad) * n)); x <= X1; x++) {
+        const c = y * n + x; if (!pass) start[c + 1]++; else { let w = start[c]; for (let e = 0; e < k; e++) out[w++] = index ? index[t + e] : t; start[c] = w; }
+      }
+    }
+    if (!pass) { for (let c = 0; c <= n * n; c++) { start[c] *= k; if (c) start[c] += start[c - 1]; } out = new Uint32Array(start[n * n]); }
+  }
+  start.copyWithin(1, 0, n * n); start[0] = 0;
+  if (!out.length) return null;
+  const g = new THREE.BufferGeometry(); for (const a in source.attributes) g.setAttribute(a, source.attributes[a]); g.setIndex(new THREE.BufferAttribute(out, 1)); g.userData.start = start; return g;
+}
+
 export class Baker {
   constructor(renderer) {
     this.renderer = renderer;
     this.gl = renderer.getContext();
     this.cam = new THREE.Camera();
     this.tri = new THREE.Mesh(new THREE.PlaneGeometry(2, 2)); this.tri.frustumCulled = false;
-    this.budget = 1.5e6; this.cap = 6e7; this.fence = null; this.sent = 0; this.pace = 17; this.job = null; this.dirty = null; this.quick = false;
+    this.budget = 1.5e6; this.cap = 6e7; this.fences = []; this.last = 0; this.pace = 17; this.job = null; this.dirty = null; this.quick = false;
     this.progress = 1; this.onUpdate = () => {}; this.textures = { light: null, sun: null };
-    const trace = { tNodes: U(null), tTris: U(null), tLm: U(null), tAlbedo: U(null), uEps: U(1e-4) };
+    const trace = { tNodes: U(null), tTris: U(null), tLm: U(null), tAlbedo: U(null), uEps: U(1e-4), uLo: U(new THREE.Vector3()), uStep3: U(new THREE.Vector3()) };
     this.shared = trace;
-    this.mSurface = raw(surfaceVS, surfaceFS, { uShift: U(new THREE.Vector2()), uOrigin: U(new THREE.Vector2()), uSpan: U(1), uPoint: U(0), uPointSize: U(1), uTexel: U(0.01) });
+    this.mSurface = raw(surfaceVS, surfaceFS, { uShift: U(new THREE.Vector2()), uOrigin: U(new THREE.Vector2()), uSpan: U(1), uPoint: U(0), uPointSize: U(1), uTexel: U(0.01) }, ONCE);
     this.mSun = raw(rawQuadVS, SUN, { ...trace, tPos: U(null), tNrm: U(null), uSun: U(new THREE.Vector3()), uRadius: U(0.005), uCount: U(4), uSeed: U(new THREE.Vector2()), tLo: U(null), uScale: U(1) });
-    this.mGather = raw(rawQuadVS, GATHER, { ...trace, tPos: U(null), tNrm: U(null), tAcc: U(null), tLight: U(null), tSunVis: U(null), tSky: U(null), tEmit: U(null),
+    this.mGather = raw(rawQuadVS, GATHER, { ...trace, tPos: U(null), tNrm: U(null), tAcc: U(null), tAcc2: U(null), tLight: U(null), tSunVis: U(null), tSky: U(null), tEmit: U(null),
       uSun: U(new THREE.Vector3()), uSunE: U(new THREE.Color()), uAoR: U(1), uSpan: U(1e6), uHasEmit: U(0), uCount: U(1), uIndex: U(0), uLamps: U(0), uBounce: U(1),
       uLampP: U(Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4())), uLampC: U(Array.from({ length: MAX_LAMPS }, () => new THREE.Vector3())) });
-    this.mFilter = raw(rawQuadVS, FILTER, { tIn: U(null), tPos: U(null), tNrm: U(null), uStep: U(1), uSigma: U(1) });
-    this.mBury = raw(rawQuadVS, BURY, { tIn: U(null), tPos: U(null), tNrm: U(null) });
+    this.mFilter = raw(rawQuadVS, FILTER, { tIn: U(null), tNoise: U(null), uFine: U(0), uSigmaA: U(1), tPos: U(null), tNrm: U(null), uStep: U(1), uSigma: U(1) });
+    this.mBury = raw(rawQuadVS, BURY, { tIn: U(null), tSq: U(null), uN: U(1), tPos: U(null), tNrm: U(null) });
     this.mCopy = raw(rawQuadVS, COPY, { tIn: U(null), tMask: U(null), uOffset: U(new THREE.Vector2()), uScale: U(1), uFlat: U(0) });
     this.mMask = raw(rawQuadVS, MASK, { tIn: U(null), tPos: U(null) });
+    // Los programas se compilan aparte mientras se descarga el modelo, sin congelar la página.
+    this.mAlbedo = this.albedoMaterial({}); this.compiled = false; this.fine = { gain: 4, fade: 0.5, steps: [1, 2, 4, 8] }; const warm = new THREE.Scene();
+    for (const m of [this.mSurface, this.mAlbedo, this.mSun, this.mGather, this.mFilter, this.mBury, this.mCopy, this.mMask]) warm.add(new THREE.Mesh(this.tri.geometry, m));
+    renderer.compileAsync(warm, this.cam).then(() => { this.compiled = true; });
   }
 
-  target(w, type, format, linear, count = 1) {
+  target(w, type, format, linear, count = 1, depthBuffer = false) {
     const f = linear ? THREE.LinearFilter : THREE.NearestFilter;
-    const rt = new THREE.WebGLRenderTarget(w, w, { type, format, minFilter: f, magFilter: f, depthBuffer: false, stencilBuffer: false, generateMipmaps: false, count });
+    const rt = new THREE.WebGLRenderTarget(w, w, { type, format, minFilter: f, magFilter: f, depthBuffer, stencilBuffer: false, generateMipmaps: false, count });
     return rt;
   }
 
   dispose() {
-    this.job = null; this.dirty = null;
+    this.job = null; this.dirty = null; this.bins = null;
     for (const t of this.targets || []) t.dispose();
     for (const t of this.data || []) t.dispose();
     for (const g of this.pointGeos || []) g.dispose();
@@ -311,17 +347,18 @@ export class Baker {
     const R = this.R = prep.atlas, max = this.renderer.capabilities.maxTextureSize;
     const H = this.H = Math.min(max, 8192, R * quality.sun);
     const W = 2048, tex = (a) => { const t = new THREE.DataTexture(a, W, a.length / 4 / W, THREE.RGBAFormat, THREE.FloatType); t.needsUpdate = true; return t; };
-    this.data = [tex(prep.gpu.nodes), tex(prep.gpu.tris), tex(prep.gpu.lms)];
-    prep.gpu = null;
-    const s = this.shared; [s.tNodes.value, s.tTris.value, s.tLm.value] = this.data; s.uEps.value = prep.diag * 5e-5;
+    const nodes = new THREE.DataTexture(prep.gpu.nodes, W, prep.gpu.nodes.length / 4 / W, THREE.RGBAIntegerFormat, THREE.UnsignedIntType); nodes.internalFormat = 'RGBA32UI'; nodes.needsUpdate = true;
+    this.data = [nodes, tex(prep.gpu.tris), tex(prep.gpu.lms)];
+    const s = this.shared; s.uLo.value.fromArray(prep.gpu.lo); s.uStep3.value.fromArray(prep.gpu.step); prep.gpu = null; [s.tNodes.value, s.tTris.value, s.tLm.value] = this.data; s.uEps.value = prep.diag * 5e-5;
     const F = THREE.FloatType, HF = THREE.HalfFloatType, B = THREE.UnsignedByteType, C = THREE.RGBAFormat;
-    this.surf = this.target(R, F, C, false, 2); this.surf.textures[1].type = HF;
-    this.albedo = this.target(R, B, C, true, 2); this.albedo.textures[1].type = HF;
-    this.acc = [this.target(R, F, C, false), this.target(R, F, C, false)];
+    this.surf = this.target(R, F, C, false, 2, true); this.surf.textures[1].type = HF;
+    this.albedo = this.target(R, B, C, true, 2, true); this.albedo.textures[1].type = HF;
+    this.acc = [this.target(R, F, C, false, 2), this.target(R, F, C, false, 2)];
     this.pp = [this.target(R, HF, C, true), this.target(R, HF, C, true), this.target(R, HF, C, true)];
-    this.sunLo = this.target(R, B, THREE.RedFormat, true); this.mask = this.target(R, B, THREE.RedFormat, false); this.buried = this.target(R, HF, C, false); this.sunHi = this.target(H, B, THREE.RedFormat, true);
+    this.sunLo = this.target(R, B, THREE.RedFormat, true); this.mask = this.target(R, B, THREE.RedFormat, false); this.buried = this.target(R, HF, C, false, 2);
+    for (const t of [...this.acc, this.buried]) { t.textures[1].type = HF; t.textures[1].format = THREE.RedFormat; } this.sunHi = this.target(H, B, THREE.RedFormat, true);
     this.tileSize = Math.min(1024, H);
-    this.tileSurf = this.target(this.tileSize, F, C, false, 2); this.tileSurf.textures[1].type = HF;
+    this.tileSurf = this.target(this.tileSize, F, C, false, 2, true); this.tileSurf.textures[1].type = HF;
     this.targets = [this.surf, this.albedo, ...this.acc, ...this.pp, this.sunLo, this.sunHi, this.tileSurf, this.mask, this.buried];
     this.stage = new THREE.Scene(); this.points = new THREE.Scene(); this.lines = new THREE.Scene(); this.pointGeos = [];
     for (const { geometry } of parts) {
@@ -350,16 +387,31 @@ export class Baker {
     try { return fn(); } finally { r.setRenderTarget(rt); r.xr.enabled = xr; r.autoClear = ac; r.shadowMap.autoUpdate = sh; r.setClearColor(col, al); }
   }
 
+  /** Deja a la vista solo lo que cae en la ventana c. Devuelve false si está vacía. */
+  window(c, n) {
+    if (!this.bins) {
+      this.bins = { stage: new THREE.Scene(), lines: new THREE.Scene(), points: new THREE.Scene() }; const { stage, lines, points } = this.bins;
+      const add = (scene, Type, g) => { if (!g) return; const m = new Type(g, this.mSurface); m.frustumCulled = false; scene.add(m); this.pointGeos.push(g); };
+      for (const { geometry } of this.parts) { add(stage, THREE.Mesh, bin(geometry, 3, n, this.R)); if (this.prep.vertexRows) add(points, THREE.Points, bin(geometry, 1, n, this.R, null)); }
+      for (const o of this.lines.children) if (o.isLineSegments) { const g = bin(o.geometry, 2, n, this.R); add(lines, THREE.LineSegments, g); if (g) { const p = new THREE.Points(g, this.mSurface); p.frustumCulled = false; lines.add(p); } }
+    }
+    let any = false;
+    for (const s of Object.values(this.bins)) for (const o of s.children) { const [a, b] = o.geometry.userData.start.subarray(c, c + 2); o.visible = b > a; o.geometry.setDrawRange(a, b - a); any ||= o.visible; }
+    return any;
+  }
+
   /** Pinta posiciones y normales de una ventana del atlas. */
-  surface(target, ox, oy, span, px, pointSize) {
+  surface(target, ox, oy, span, px, pointSize, { stage, lines, points } = this) {
     const u = this.mSurface.uniforms, r = this.renderer;
     u.uOrigin.value.set(ox, oy); u.uSpan.value = span; u.uTexel.value = this.prep.texel; u.uPointSize.value = pointSize;
     r.setRenderTarget(target); r.clear();
-    if (this.lines.children.length) { u.uPoint.value = 2; u.uShift.value.set(0, 0); r.render(this.lines, this.cam); }
+    if (this.prep.vertexRows) { u.uPoint.value = 1; r.render(points, this.cam); }
     u.uPoint.value = 0;
-    for (const [x, y] of SHIFTS) { u.uShift.value.set(x, y).multiplyScalar(span / px); r.render(this.stage, this.cam); }
-    if (this.prep.vertexRows) { u.uPoint.value = 1; r.render(this.points, this.cam); }
+    for (const [x, y] of SHIFTS) { u.uShift.value.set(x, y).multiplyScalar(span / px); r.render(stage, this.cam); }
+    if (lines.children.length) { u.uPoint.value = 2; u.uShift.value.set(0, 0); r.render(lines, this.cam); }
   }
+
+  albedoMaterial(uniforms) { return raw(surfaceVS, albedoFS, { uShift: U(new THREE.Vector2()), uOrigin: U(new THREE.Vector2()), uSpan: U(1), uPoint: U(0), uPointSize: U(1), ...uniforms }, ONCE); }
 
   /** Color de cada superficie tal y como rebota la luz. Con arcilla, todo del mismo color. */
   setAlbedo(clay = null) {
@@ -371,13 +423,13 @@ export class Baker {
       const e = over || !m.emissive ? new THREE.Color(0, 0, 0) : m.emissive.clone().multiplyScalar(m.emissiveIntensity ?? 1);
       if (e.r + e.g + e.b > 0) this.hasEmit = true;
       map?.updateMatrix?.(); em?.updateMatrix?.();
-      return raw(surfaceVS, albedoFS, { uShift: U(new THREE.Vector2()), uOrigin: U(new THREE.Vector2()), uSpan: U(1), uPoint: U(0), uPointSize: U(1),
+      return this.albedoMaterial({
         uColor: U(new THREE.Vector4(c.r, c.g, c.b, 1).multiplyScalar(1 - metal * 0.25).setW(1)), uEmissive: U(e), tMap: U(map || white), tEmissive: U(em || white),
         uMapM: U(map?.matrix || new THREE.Matrix3()), uEmM: U(em?.matrix || new THREE.Matrix3()), uHasMap: U(map ? 1 : 0), uHasEm: U(em ? 1 : 0), uHasColor: U(!over && geometry.attributes.color && m.vertexColors ? 1 : 0) });
     });
     this.guarded(() => {
       const r = this.renderer; r.setRenderTarget(this.albedo); r.clear();
-      const list = [[this.stage, 0], [this.points, 1]];
+      const list = [[this.points, 1], [this.stage, 0]];
       for (const [scene, point] of list) {
         scene.children.forEach((o, i) => { o.material = mats[i]; mats[i].uniforms.uPoint.value = point; });
         for (const [x, y] of point ? [[0, 0]] : SHIFTS) { for (const m of mats) m.uniforms.uShift.value.set(x / this.R, y / this.R); r.render(scene, this.cam); }
@@ -411,8 +463,7 @@ export class Baker {
   }
 
   /** Recorre la textura por trozos; cada trozo dice lo que cuesta en rayos. */
-  * tiles(material, target, size, cost) {
-    let y = 0;
+  * tiles(material, target, size, cost, y = 0) {
     while (y < size) {
       const rows = Math.max(8, Math.min(size - y, Math.ceil(this.budget / (size * cost))));
       if (size * 8 * cost > this.budget * 2) {                        // ni ocho filas caben: por columnas
@@ -425,13 +476,14 @@ export class Baker {
 
   * resolve(count, wide) {
     const F = this.mFilter.uniforms, [a, b, c] = this.pp;
-    // De fino a grueso, y cada vez más estricto: el ruido se va y los contactos se quedan.
-    const sigma = wide ? 5 : Math.min(3, 13 / Math.sqrt(count)), steps = wide ? [1, 2, 4, 8] : [1, 2, 4, 6];
-    const B = this.mBury.uniforms; B.tIn.value = this.acc[0].texture; B.tPos.value = this.surf.textures[0]; B.tNrm.value = this.surf.textures[1];
+    // Con pocos rayos se mezcla mucho y por igual. El resultado final se limpia según el ruido que de
+    // verdad tiene cada punto: a fondo en un interior oscuro, casi nada donde la luz ya es segura.
+    const { gain, fade, steps } = wide ? { gain: 0, fade: 0.8, steps: [1, 2, 4, 8] } : this.fine;
+    const B = this.mBury.uniforms; B.tIn.value = this.acc[0].textures[0]; B.tSq.value = this.acc[0].textures[1]; B.uN.value = count; F.tNoise.value = this.buried.textures[1]; B.tPos.value = this.surf.textures[0]; B.tNrm.value = this.surf.textures[1];
     yield* this.tiles(this.mBury, this.buried, this.R, 0.3);
     let src = this.buried.texture, out = b, k = 1;
     for (const s of steps) {
-      F.tIn.value = src; F.uStep.value = s; F.uSigma.value = sigma * k; k *= wide ? 0.8 : 0.5;
+      F.tIn.value = src; F.uStep.value = s; F.uSigma.value = 5 * k; F.uFine.value = gain * k; F.uSigmaA.value = 1.5 / Math.sqrt(count) * k; k *= fade;
       yield* this.tiles(this.mFilter, out, this.R, 0.35);
       src = out.texture; out = out === b ? c : b;
     }
@@ -440,9 +492,9 @@ export class Baker {
     this.textures.light = last.texture; this.mGather.uniforms.tLight.value = last.texture; this.fresh = false; this.onUpdate();
   }
 
-  * gather(index, count) {
-    const G = this.mGather.uniforms; G.tAcc.value = this.acc[0].texture; G.uIndex.value = index; G.uCount.value = count;
-    yield* this.tiles(this.mGather, this.acc[1], this.R, count * (G.uLamps.value ? 1.7 : 1));
+  * gather(index, count, from = 0) {
+    const G = this.mGather.uniforms; G.tAcc.value = this.acc[0].textures[0]; G.tAcc2.value = this.acc[0].textures[1]; G.uIndex.value = index; G.uCount.value = count;
+    yield* this.tiles(this.mGather, this.acc[1], this.R, count * (G.uLamps.value ? 1.7 : 1), from);
     this.acc.reverse();
   }
 
@@ -458,8 +510,8 @@ export class Baker {
     if (this.dirty) return;
     // Cada vuelta añade un rebote más de luz sobre el resultado de la anterior.
     const bounce = function* (i) {
-      const n = i < 3 ? 4 : 8;
-      for (let k = 0; k < n; k += 4) yield* this.gather(k, 4);
+      const n = i === 2 || i === q.stages - 1 ? 4 : 2;      // la tercera decide además qué texels quedan enterrados
+      yield* this.gather(0, n);
       yield* this.resolve(n, true);
     }.bind(this);
     for (let i = 0; i < 3; i++) { yield* bounce(i); this.progress = 0.04 * (i + 1); }
@@ -469,7 +521,8 @@ export class Baker {
     if (!this.night) {
       const T = this.tileSize, n = H / T;
       for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
-        this.surface(this.tileSurf, x / n, y / n, 1 / n, T, H / R); yield 4e5;
+        if (!this.window(y * n + x, n)) continue;
+        this.surface(this.tileSurf, x / n, y / n, 1 / n, T, H / R, this.bins); yield 2e5;
         S.tPos.value = this.tileSurf.textures[0]; S.tNrm.value = this.tileSurf.textures[1]; S.uCount.value = q.sunRays; S.uSeed.value.set(x * T, y * T); S.uScale.value = H / R; S.tLo.value = this.sunLo.texture;
         yield* this.sunTile(x * T, y * T, T, q.sunRays * 0.16); this.progress = 0.12 + 0.2 * (y * n + x + 1) / (n * n);
       }
@@ -478,8 +531,12 @@ export class Baker {
     for (let i = 3; i < q.stages; i++) { yield* bounce(i); this.progress = 0.32 + 0.12 * (i - 2) / (q.stages - 3); }
     for (let k = 0; k < q.final; k += 4) {
       yield* this.gather(k, 4); this.progress = 0.44 + 0.56 * (k + 4) / q.final;
-      if (k + 4 === 32 && q.final > 32) { const keep = G.tLight.value; yield* this.resolve(k + 4, false); G.tLight.value = this.pp[0].texture; void keep; }
+      if (k + 4 === 12) yield* this.resolve(k + 4, false);
     }
+    // Las muestras por vértice no tienen vecinos con los que limpiarse, así que llevan más rayos. Van
+    // todas en las últimas filas del atlas. Las vueltas son pares para acabar en la misma textura.
+    const rows = this.prep.vertexRows, more = rows ? Math.min(160, Math.ceil(q.final * 0.3 * R / rows / 16) * 16) : 0;
+    for (let k = 0; k < more; k += 8) yield* this.gather(q.final + k, 8, R - rows);
     yield* this.resolve(q.final, false);
     this.progress = 1;
   }
@@ -501,13 +558,19 @@ export class Baker {
   step(ms = 17) {
     if (this.dirty && !this.quick) { const f = this.dirty; this.dirty = null; f(); this.job = this.run(); this.progress = 0; }
     if (!this.job) return false;
-    const gl = this.gl;
-    if (this.fence) {
-      const st = gl.clientWaitSync(this.fence, 0, 0), took = performance.now() - this.sent;
-      if (st === gl.TIMEOUT_EXPIRED && took < 2000) return true;
-      gl.deleteSync(this.fence); this.fence = null;
+    if (!this.compiled) return true;
+    // Con la página en reposo hay siempre una tanda en espera detrás de la que se calcula: la gráfica no para.
+    const gl = this.gl, f = this.fences[0];
+    if (f) {
+      const st = gl.clientWaitSync(f.sync, 0, 0), now = performance.now(), took = now - Math.max(f.sent, this.last);
+      if (st === gl.TIMEOUT_EXPIRED && took < 2000) { if (this.fences.length >= (ms >= 60 ? 2 : 1)) return true; return this.send(ms); }
+      gl.deleteSync(f.sync); this.fences.shift(); this.last = now;
       this.budget = Math.min(this.cap, Math.max(1e5, this.budget * Math.max(0.25, Math.min(2, took <= ms ? (this.fresh ? 2 : 1.25) : 0.9 * ms / took))));
     }
+    if (this.fences.length && ms < 60) return true;
+    return this.send(ms);
+  }
+  send(ms) {
     // Si acaban de empezar a moverse, no se arrastra la tanda grande de cuando estaba quieto.
     if (ms < this.pace) this.budget *= ms / this.pace; this.pace = ms;
     let left = this.budget;
@@ -518,7 +581,7 @@ export class Baker {
         left -= r.value;
       }
     });
-    this.fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0); gl.flush(); this.sent = performance.now();
+    const gl = this.gl; this.fences.push({ sync: gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0), sent: performance.now() }); gl.flush();
     return true;
   }
 }
