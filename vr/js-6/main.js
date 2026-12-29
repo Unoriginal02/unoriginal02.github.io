@@ -38,7 +38,7 @@ export async function openModel(entry, listing) {
     showInspector(innerWidth > 1100);
   } catch (e) { if (me === ticket) fail(e); } finally { if (me === ticket) { busy(); renderList(); } }
 }
-const again = async (fn) => { const me = ++ticket; try { busy('Preparando la geometría…', 0); await fn((t, f) => busy(t, f)); if (!S.get('presenting')) nav.frame(false); } catch (e) { fail(e); } finally { if (me === ticket) busy(); } };
+const again = async (fn, stay) => { const me = ++ticket; try { busy('Preparando la geometría…', 0); await fn((t, f) => busy(t, f)); if (!stay && !S.get('presenting')) nav.frame(false); } catch (e) { fail(e); } finally { if (me === ticket) busy(); } };
 export const turn = (axis) => W.model && again((r) => W.turn(axis, r));
 
 // ---------- Lista ----------
@@ -109,7 +109,7 @@ for (const b of document.querySelectorAll('[data-turn]')) b.onclick = () => turn
 for (const k of ['clay', 'ground', 'animating']) { $(k).checked = S.get(k); $(k).onchange = (e) => S.set({ [k]: e.target.checked }); S.on(k, (v) => { $(k).checked = v; }); }
 const pct = (v) => `${Math.round(v * 100)} %`, format = { north: (v) => `${v}°`, sun: pct, sky: pct, ao: pct, exposure: (v) => (v > 0 ? '+' : '') + num(v, 1) };
 for (const k in format) { const i = $(k), out = i.parentElement.querySelector('output'), show = (v) => { i.value = v; out.textContent = format[k](+v); }; show(S.get(k)); i.oninput = () => S.set({ [k]: +i.value }); S.on(k, show); }
-$('quality').value = S.get('quality'); $('quality').onchange = (e) => S.set({ quality: e.target.value }); S.on('quality', (v) => { $('quality').value = v; if (W.model) again((r) => W.rebuild(r)); });
+$('quality').value = S.get('quality'); $('quality').onchange = (e) => S.set({ quality: e.target.value }); S.on('quality', (v) => { $('quality').value = v; if (W.model) again((r) => W.rebuild(r), true); });
 
 // ---------- Hora: la curva es la altura real del sol a lo largo del día ----------
 const X = (h) => h / 24 * 320, Y = (h) => 30 - sunDirection(h, 0).y * 25; let d = ''; for (let h = 0; h <= 24; h += 0.5) d += `${d ? 'L' : 'M'}${X(h).toFixed(1)} ${Y(h).toFixed(1)}`;
@@ -135,12 +135,22 @@ function renderLamps() {
   $('addLamp').disabled = W.lamps.length >= 12;
 }
 S.on(['lamp', 'lamps'], renderLamps);
-$('addLamp').onclick = () => S.set({ placing: !S.get('placing') });
-S.on('placing', (on) => { $('addLamp').setAttribute('aria-pressed', String(on)); renderer.domElement.style.cursor = on ? 'crosshair' : ''; if (on && innerWidth <= 860) showInspector(false); if (document.pointerLockElement) document.exitPointerLock(); });
+$('addLamp').onclick = () => S.set({ placing: !S.get('placing'), roofing: false });
+
+// ---------- Techos ----------
+const renderRoofs = () => $('roofs').replaceChildren(...W.model.roofs.map((r, i) => el('li', {}, `Techo ${i + 1}`, el('button', { className: 'remove', textContent: 'Quitar', onclick: () => again((f) => W.removeRoof(i, f), true) }))));
+W.events.addEventListener('built', renderRoofs);
+$('addRoof').onclick = () => S.set({ roofing: !S.get('roofing'), placing: false });
+let pressed = null; renderer.domElement.addEventListener('pointerdown', (e) => { pressed = [e.clientX, e.clientY]; });
+renderer.domElement.addEventListener('pointerup', (e) => {
+  if (!S.get('roofing') || !W.model || e.button || !pressed || Math.hypot(e.clientX - pressed[0], e.clientY - pressed[1]) > 5) return;
+  const r = nav.aim(e).clone(); S.set({ roofing: false }); $('error').hidden = true; again((f) => W.addRoof(r.origin, r.direction, f), true);
+});
+S.on(['placing', 'roofing'], () => { const on = S.get('placing') || S.get('roofing'); $('addLamp').setAttribute('aria-pressed', String(S.get('placing'))); $('addRoof').setAttribute('aria-pressed', String(S.get('roofing'))); renderer.domElement.style.cursor = on ? 'crosshair' : ''; if (on && innerWidth <= 860) showInspector(false); if (document.pointerLockElement) document.exitPointerLock(); });
 
 const touch = matchMedia('(pointer: coarse)').matches;
-const hint = () => { $('hint').textContent = S.get('placing') ? 'Haz clic donde quieras la lámpara. Esc para cancelar.' : S.get('nav') === 'walk' ? (touch ? 'Un dedo para mirar, dos para andar. Toca dos veces para ir a un punto.' : 'Clic para mirar, WASD para andar, Mayús para ir más rápido. E y Q suben y bajan. Doble clic para ir a un punto.') : ''; };
-S.on(['placing', 'nav'], hint); let bar = -1;
+const hint = () => { $('hint').textContent = S.get('placing') ? 'Haz clic donde quieras la lámpara. Esc para cancelar.' : S.get('roofing') ? 'Haz clic dentro de la habitación o del hueco que quieras cerrar. Esc para cancelar.' : S.get('nav') === 'walk' ? (touch ? 'Un dedo para mirar, dos para andar. Toca dos veces para ir a un punto.' : 'Clic para mirar, WASD para andar, Mayús para ir más rápido. E y Q suben y bajan. Doble clic para ir a un punto.') : ''; };
+S.on(['placing', 'roofing', 'nav'], hint); let bar = -1;
 // Con el ratón quieto, la luz se lleva toda la gráfica; en cuanto se toca algo, cede el sitio.
 let touched = 0; for (const e of ['pointermove', 'pointerdown', 'wheel', 'keydown']) addEventListener(e, () => { touched = performance.now(); }, { capture: true, passive: true });
 onFrame((dt, xr) => {

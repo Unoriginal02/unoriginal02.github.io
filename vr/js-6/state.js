@@ -10,7 +10,7 @@ const state = {
   hour: 10.5, north: 0, sun: 1, sky: 1, ao: 0.5, exposure: 0,
   clay: false, ground: true, quality: LITE ? 'low' : 'high',
   nav: 'orbit',         // 'orbit' | 'walk'
-  placing: false, lamp: null, lamps: 0, gizmo: false, animating: true,
+  placing: false, roofing: false, lamp: null, lamps: 0, gizmo: false, animating: true,
   presenting: false, lock: false, playerScale: 1, elevation: 0, hz: 0, progress: 1, model: null, busy: false, error: '',
 };
 try { const s = JSON.parse(localStorage.getItem('vmv') || '{}'); for (const k of KEEP) if (typeof s[k] === typeof state[k]) state[k] = s[k]; } catch { /* sin memoria */ }

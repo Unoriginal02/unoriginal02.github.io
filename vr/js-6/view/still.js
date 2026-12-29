@@ -15,18 +15,19 @@ const sunMat = new THREE.RawShaderMaterial({
   uniforms: { ...W.baker.shared, uSun: W.baker.mSun.uniforms.uSun, uRadius: W.baker.mSun.uniforms.uRadius, tSunVis: lit.tSunVis, uFade: lit.uFade, uGround: U(0), uShot: U(0) },
   vertexShader: /* glsl */`
     precision highp float; precision highp sampler2D;
-    in vec3 position; in vec2 lm; uniform mat4 modelMatrix, viewMatrix, projectionMatrix; uniform sampler2D tSunVis; uniform float uGround;
-    out vec3 vW; out vec2 vLm; out float vZ, vSun; flat out float vS;
+    in vec3 position, normal; in vec2 lm; uniform mat4 modelMatrix, viewMatrix, projectionMatrix; uniform sampler2D tSunVis; uniform float uGround;
+    out vec3 vW, vN; out vec2 vLm; out float vZ, vSun; flat out float vS;
     void main() {
-      vec4 w = modelMatrix * vec4(position, 1.0), v = viewMatrix * w; vW = w.xyz; vZ = v.z; gl_Position = projectionMatrix * v; gl_PointSize = 1.0;
+      vec4 w = modelMatrix * vec4(position, 1.0), v = viewMatrix * w; vW = w.xyz; vN = mat3(modelMatrix) * normal; vZ = v.z; gl_Position = projectionMatrix * v; gl_PointSize = 1.0;
       vS = uGround > 0.5 ? 0.0 : step(lm.x, 0.0); vLm = uGround > 0.5 ? lm : abs(lm); vSun = vS > 0.5 ? textureLod(tSunVis, vLm, 0.0).r : 0.0;
     }`,
   fragmentShader: /* glsl */`
     ${TRACE}
-    in vec3 vW; in vec2 vLm; in float vZ, vSun; flat in float vS;
+    in vec3 vW, vN; in vec2 vLm; in float vZ, vSun; flat in float vS;
     uniform sampler2D tSunVis; uniform vec3 uSun; uniform vec4 uFade; uniform float uRadius, uGround; uniform int uShot; out vec4 color;
     void main() {
-      vec3 G = normalize(cross(dFdx(vW), dFdy(vW))); if (dot(G, vW - cameraAt()) > 0.0) G = -G;
+      // Del modelo, no comparando con los píxeles vecinos: en el borde de la zona afinada algunas gráficas la sacan mal y dibujan un contorno.
+      vec3 G = normalize(gl_FrontFacing ? vN : -vN);
       float lo = vSun, hi = vSun;
       if (vS < 0.5) {
         vec2 e = 1.0 / vec2(textureSize(tSunVis, 0)); lo = 1.0; hi = 0.0;
@@ -43,7 +44,7 @@ const sunMat = new THREE.RawShaderMaterial({
         }
       }
       color = vec4(lit, vZ, 0.0, 1.0);
-    }`.replace('void main() {', 'uniform vec3 cameraPosition; vec3 cameraAt() { return cameraPosition; }\n    void main() {'),
+    }`,
 });
 const quadVS = 'out vec2 vUv; void main() { vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }';
 const flat = (fragmentShader, uniforms, extra) => new THREE.ShaderMaterial({ glslVersion: THREE.GLSL3, vertexShader: quadVS, fragmentShader, uniforms, depthTest: false, depthWrite: false, toneMapped: false, blending: THREE.NoBlending, ...extra });

@@ -242,7 +242,7 @@ const FILTER = (rays) => /* glsl */`
       vec4 m = texelFetch(tNrm, q, 0); if (abs(m.x - n.x) + abs(m.y - n.y) > 0.12) continue;
       vec4 v = texelFetch(tIn, q, 0); if (v.a < -0.6) continue; float lv = dot(v.rgb, vec3(0.3333));
       float k = K[abs(x)] * K[abs(y)];
-      if (buried) { float r2 = float(x * x + y * y); k = 1.0 / (r2 * r2); if (apart(p, q, x, y)) { far += v * k; fw += k; continue; } }
+      if (buried) { float r2 = float(x * x + y * y); k = pow(r2, -8.0); if (apart(p, q, x, y)) { far += v * k; fw += k; continue; } }
       else k *= uFine > 0.0 ? exp(-abs(lv - lc) / own - abs(v.a - c.a) / uSigmaA) : exp(-abs(lv - lc) / (uSigma * (0.5 * (lv + lc)) + 1e-5) - abs(v.a - c.a) / (uSigma * 0.5 + 1e-5));
       if (!buried && k > 0.01 && abs(lv - lc) > 0.04 * (lv + lc) && apart(p, q, x, y)) continue;
       s += v * k; w += k;
@@ -260,7 +260,7 @@ const COPY = /* glsl */`
       float s = 0.0, w = 0.0;
       for (int y = -4; y <= 4; y++) for (int x = -4; x <= 4; x++) {
         ivec2 q = p + ivec2(x, y); if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, lim)) || !seen(q)) continue;
-        float k = 1.0 / float(x * x + y * y); s += texelFetch(tIn, q, 0).r * k; w += k;
+        float k = pow(float(x * x + y * y), -6.0); s += texelFetch(tIn, q, 0).r * k; w += k;
       }
       if (w > 0.0) v = s / w;
     } else if (uScale > 1) {

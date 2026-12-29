@@ -6,10 +6,11 @@ import { renderer, scene, camera, resetExposure, meterSoon, onFrame, wake } from
 import { Sky } from '../light/sky.js';
 import { Baker, QUALITY } from '../light/baker.js';
 import { LiteBaker, LITE_QUALITY } from '../light/lite.js';
+import { findRoof, roofGroups, onRoof } from '../core/roof.js';
 import { lit, makeLit } from '../light/lit.js';
 import { readModel, objMaterials, guessUnit } from '../formats/index.js';
 import { flatten } from '../core/flatten.js';
-import { kindOf } from '../formats/materials.js';
+import { kindOf, toStandard } from '../formats/materials.js';
 import { MeshBVH } from '../../vendor/three-mesh-bvh/build/index.module.js';
 
 export const sky = new Sky(renderer);
@@ -47,7 +48,7 @@ const mul = (a, b) => { const o = []; for (let r = 0; r < 3; r++) for (let c = 0
 export async function open(file, report = () => {}) {
   report('Leyendo el archivo…');
   const src = await readModel(file, renderer);
-  const m = { name: file.name, ext: src.ext, notes: src.notes, clips: src.clips, unitKnown: true, extras: [], fileLamps: [], object: null };
+  const m = { name: file.name, ext: src.ext, notes: src.notes, clips: src.clips, unitKnown: true, extras: [], fileLamps: [], roofs: [], object: null };
   let info;
   if (src.raw) {
     info = await call('parseOBJ', { buffer: src.raw }, [src.raw]);
@@ -76,14 +77,15 @@ export async function open(file, report = () => {}) {
   m.fileUnit = m.unit; m.matrix = src.up === 'z' ? [1, 0, 0, 0, 0, 1, 0, -1, 0] : [1, 0, 0, 0, 1, 0, 0, 0, 1];
   m.release = src.release || src.net?.release;
   const old = model; model = m;
-  try { const saved = JSON.parse(localStorage.getItem('vmv:' + m.name) || 'null'); if (saved) { m.unit = saved.unit ?? m.unit; m.matrix = saved.matrix ?? m.matrix; m.savedLamps = saved.lamps; } } catch { /* nada guardado */ }
+  try { const saved = JSON.parse(localStorage.getItem('vmv:' + m.name) || 'null'); if (saved) { m.unit = saved.unit ?? m.unit; m.matrix = saved.matrix ?? m.matrix; m.savedLamps = saved.lamps; m.roofs = saved.roofs || []; } } catch { /* nada guardado */ }
   try { await build(report, old); } catch (e) { model = old; throw e; }
   return m;
 }
 
+const packLamps = (k = 1) => lamps.map(l => ({ p: l.position.clone().multiplyScalar(k).toArray(), radius: l.radius, power: l.power * k * k, kelvin: l.kelvin }));
 export function remember() {
   if (!model) return;
-  try { localStorage.setItem('vmv:' + model.name, JSON.stringify({ unit: model.unit, matrix: model.matrix, lamps: lamps.map(l => ({ p: l.position.toArray(), radius: l.radius, power: l.power, kelvin: l.kelvin })) })); } catch { /* da igual */ }
+  try { localStorage.setItem('vmv:' + model.name, JSON.stringify({ unit: model.unit, matrix: model.matrix, lamps: packLamps(), roofs: model.roofs })); } catch { /* da igual */ }
 }
 
 /** Coloca, despliega y enciende. Se repite al girar o al cambiar de unidad. */
@@ -92,9 +94,9 @@ async function build(report, old) {
   report('Preparando la geometría…', 0);
   let extra = null;
   if (m.extras.length) { const b = new THREE.Box3(); for (const e of m.extras) b.expandByObject(e); extra = new Float32Array(24); for (let i = 0; i < 8; i++) extra.set([i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z], i * 3); }
-  const prep = await call('prepare', { kinds: m.kinds, matrix: m.matrix, scale: m.unit, atlas: q.atlas, ground: true, extra, lite: S.LITE }, [], (f) => report('Preparando la geometría…', f));
+  const prep = await call('prepare', { kinds: m.kinds, matrix: m.matrix, scale: m.unit, atlas: q.atlas, ground: true, extra, lite: S.LITE, roofs: m.roofs.flatMap(roofGroups) }, [], (f) => report('Preparando la geometría…', f));
   clear(old && old !== m ? old : null);
-  m.prep = prep; m.size = new THREE.Vector3(...prep.max.map((v, a) => v - prep.min[a]));
+  m.prep = prep; m.size = new THREE.Vector3(...prep.max.map((v, a) => v - prep.min[a])); if (m.roofs.length) m.size.y = prep.top - prep.min[1];
   m.box = new THREE.Box3(new THREE.Vector3(...prep.min), new THREE.Vector3(...prep.max));
   const M = m.matrix, s = m.unit, o = prep.offset;
   m.place = new THREE.Matrix4().set(M[0] * s, M[1] * s, M[2] * s, o[0], M[3] * s, M[4] * s, M[5] * s, o[1], M[6] * s, M[7] * s, M[8] * s, o[2], 0, 0, 0, 1);
@@ -106,12 +108,13 @@ async function build(report, old) {
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(d.position, 3)); g.setAttribute('normal', new THREE.BufferAttribute(d.normal, 3)); g.setAttribute('lm', new THREE.BufferAttribute(d.lm, 2));
     if (d.uv) g.setAttribute('uv', new THREE.BufferAttribute(d.uv, 2)); if (d.uv1) g.setAttribute('uv1', new THREE.BufferAttribute(d.uv1, 2)); if (d.color) g.setAttribute('color', new THREE.BufferAttribute(d.color, d.colorSize));
     g.setIndex(new THREE.BufferAttribute(d.index, 1));
-    const material = d.ground ? groundMat : litMaterial(m.materials[i], m.kinds[i], d.twoSided, i);
+    const material = d.ground ? groundMat : i >= m.kinds.length ? litMaterial(toStandard(null), { kind: 'opaque' }, false, i) : litMaterial(m.materials[i], m.kinds[i], d.twoSided, i);
     const glass = m.kinds[i]?.kind === 'glass';
     for (const geo of d.ground ? [horizon(d, prep)] : blocks(g)) {
       const mesh = new THREE.Mesh(geo, material); mesh.matrixAutoUpdate = false; mesh.userData = { material, glass };
       if (d.ground) { m.ground = mesh; mesh.renderOrder = -10; mesh.visible = S.get('ground'); }
       if (glass) mesh.renderOrder = 10;
+      if (!d.ground && i >= m.kinds.length && (i - m.kinds.length) % 2) mesh.visible = false;      // la tapa de un techo: solo da sombra
       if (m.links?.[i] && !d.ground) { mesh.visible = false; if (!byMesh.has(m.links[i])) byMesh.set(m.links[i], d.inputLm); }
       m.static.add(mesh);
     }
@@ -158,9 +161,16 @@ function horizon(d, prep) {
   const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3)); g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3)); g.setAttribute('lm', new THREE.Float32BufferAttribute(L, 2)); g.setIndex(I); return g;
 }
 export const events = new EventTarget();
-export const rebuild = async (report) => { remember(); model.savedLamps = null; await build(report); };
-export async function turn(axis, report) { model.matrix = mul(QUARTER[axis], model.matrix); lamps.length = 0; await rebuild(report); remember(); }
-export async function setUnit(unit, report) { const k = unit / model.unit; model.unit = unit; const keep = lamps.map(l => ({ p: l.position.clone().multiplyScalar(k).toArray(), radius: l.radius, power: l.power * k * k, kelvin: l.kelvin })); await rebuild(report); for (const l of keep) lamps.push(newLamp(new THREE.Vector3(...l.p), l)); if (keep.length) applyLight(); remember(); }
+export const rebuild = async (report) => { model.savedLamps = packLamps(); await build(report); };
+/** Cierra con un techo el hueco que se señala. */
+export async function addRoof(origin, dir, report) {
+  const m = model, r = findRoof(origin, dir, { cast, min: m.prep.min, max: m.prep.max, roofs: m.roofs, thick: S.LITE ? 0.012 : 0.003 });
+  if (r.why) throw new Notice(r.why === 'covered' ? 'Ahí ya hay techo.' : 'Ahí no encuentro un hueco rodeado de paredes. Haz clic dentro de una habitación sin techo.');
+  m.roofs.push(r); try { await rebuild(report); } catch (e) { m.roofs.pop(); throw e; } remember();
+}
+export async function removeRoof(i, report) { model.roofs.splice(i, 1); await rebuild(report); remember(); }
+export async function turn(axis, report) { model.matrix = mul(QUARTER[axis], model.matrix); lamps.length = 0; model.roofs = []; await rebuild(report); remember(); }
+export async function setUnit(unit, report) { const k = unit / model.unit; model.unit = unit; model.savedLamps = packLamps(k); model.roofs = model.roofs.map(r => ({ y: r.y * k, cap: r.cap * k, poly: r.poly.map(p => p.map(v => v * k)) })); await build(report); remember(); }
 
 /** El mismo material sin brillos: en las gafas es la mitad de trabajo por píxel. */
 function matte(s) {
@@ -269,9 +279,13 @@ const ray = new THREE.Ray(), nrm = new THREE.Vector3();
 /** Primer punto del modelo que toca el rayo: { point, normal, distance } o null. El suelo cuenta. */
 export function cast(origin, dir, far = Infinity) {
   if (!model?.bvh) return null; ray.origin.copy(origin); ray.direction.copy(dir);
-  const h = model.bvh.raycastFirst(ray, THREE.DoubleSide, 0, far); if (!h) return null;
+  let h = model.bvh.raycastFirst(ray, THREE.DoubleSide, 0, far), gone = 0; if (!h) return null;
+  // Los techos puestos aquí no se ven desde arriba, así que desde arriba tampoco paran la mirada.
+  while (dir.y < 0 && model.roofs.some(r => onRoof(r, h.point))) {
+    const s = h.distance + model.prep.diag * 1e-5; gone += s; ray.origin.addScaledVector(ray.direction, s); h = model.bvh.raycastFirst(ray, THREE.DoubleSide, 0, far - gone); if (!h) return null;
+  }
   nrm.copy(h.face.normal); if (nrm.dot(dir) > 0) nrm.negate();
-  return { point: h.point, normal: nrm.clone(), distance: h.distance };
+  return { point: h.point, normal: nrm.clone(), distance: h.distance + gone };
 }
 /** Suelo pisable bajo un punto. */
 export function floorBelow(p, far = Infinity) {

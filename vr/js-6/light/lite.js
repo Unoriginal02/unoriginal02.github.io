@@ -53,7 +53,7 @@ const spreadFS = /* glsl */`${HEAD}
     ivec2 p = ivec2(gl_FragCoord.xy), lim = textureSize(tIn, 0) - 1; vec2 v = texelFetch(tIn, p, 0).rg; float s = 0.0;
     if (ok(p, v)) {
       float w = 0.0; for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) { ivec2 q = clamp(p + ivec2(x, y), ivec2(0), lim); vec2 o = texelFetch(tIn, q, 0).rg; if (ok(q, o)) { float k = float((2 - abs(x)) * (2 - abs(y))); s += o.r / o.g * k; w += k; } } s /= w;
-    } else { float t = 0.0, w = 0.0; for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { ivec2 q = clamp(p + ivec2(x, y), ivec2(0), lim); vec2 o = texelFetch(tIn, q, 0).rg; if (ok(q, o)) { float k = 1.0 / float(x * x + y * y + 1); t += o.r / o.g * k; w += k; } } if (w > 0.0) s = t / w; }
+    } else { float t = 0.0, w = 0.0; for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { ivec2 q = clamp(p + ivec2(x, y), ivec2(0), lim); vec2 o = texelFetch(tIn, q, 0).rg; if (ok(q, o)) { float k = pow(float(max(x * x + y * y, 1)), -6.0); t += o.r / o.g * k; w += k; } } if (w > 0.0) s = t / w; }
     color = vec4(s, 0.0, 0.0, 1.0);
   }`;
 const sumFS = `${HEAD} uniform sampler2D tSky; uniform float uK; out vec4 color; void main() { color = texelFetch(tSky, ivec2(gl_FragCoord.xy), 0) * uK; }`;
