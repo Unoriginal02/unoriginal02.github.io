@@ -138,9 +138,11 @@ S.on('placing', (on) => { $('addLamp').setAttribute('aria-pressed', String(on));
 const touch = matchMedia('(pointer: coarse)').matches;
 const hint = () => { $('hint').textContent = S.get('placing') ? 'Haz clic donde quieras la lámpara. Esc para cancelar.' : S.get('nav') === 'walk' ? (touch ? 'Un dedo para mirar, dos para andar. Toca dos veces para ir a un punto.' : 'Clic para mirar, WASD para andar, Mayús para ir más rápido. E y Q suben y bajan. Doble clic para ir a un punto.') : ''; };
 S.on(['placing', 'nav'], hint); let bar = -1;
+// Con el ratón quieto, la luz se lleva toda la gráfica; en cuanto se toca algo, cede el sitio.
+let touched = 0; for (const e of ['pointermove', 'pointerdown', 'wheel', 'keydown']) addEventListener(e, () => { touched = performance.now(); }, { capture: true, passive: true });
 onFrame((dt, xr) => {
   const p = W.baker.progress; if (Math.abs(p - bar) > 0.004) { bar = p; $('progress').style.transform = `scaleX(${p})`; $('progress').style.opacity = p >= 1 ? 0 : 1; S.set({ progress: Math.round(p * 100) / 100 }); }
-  if (!xr) W.baker.step(moving() || S.get('animating') && W.model?.mixer ? 19 : 45);
+  if (!xr) W.baker.step(moving() || S.get('animating') && W.model?.mixer ? 19 : performance.now() - touched < 600 ? 45 : 100);
 });
 
 mount($('view')); initVR($('vr'), { catalog, go, openModel, turn });

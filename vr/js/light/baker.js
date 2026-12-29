@@ -247,9 +247,9 @@ const MASK = `precision highp float; uniform sampler2D tIn, tPos; out vec4 color
 const SHIFTS = [[-1, -1], [1, -1], [-1, 1], [1, 1], [-1, 0], [1, 0], [0, -1], [0, 1], [-.5, -.5], [.5, -.5], [-.5, .5], [.5, .5], [-.5, 0], [.5, 0], [0, -.5], [0, .5], [0, 0]];
 
 export const QUALITY = {
-  high: { atlas: 2048, sun: 4, sunRays: 24, final: 256, stages: 7 },
-  medium: { atlas: 2048, sun: 2, sunRays: 16, final: 128, stages: 6 },
-  low: { atlas: 1024, sun: 2, sunRays: 12, final: 96, stages: 5 },
+  high: { atlas: 2048, sun: 4, sunRays: 24, final: 96, stages: 5 },
+  medium: { atlas: 2048, sun: 2, sunRays: 16, final: 64, stages: 5 },
+  low: { atlas: 1024, sun: 2, sunRays: 12, final: 64, stages: 5 },
 };
 
 const raw = (vertexShader, fragmentShader, uniforms, extra) => new THREE.RawShaderMaterial({
@@ -457,11 +457,13 @@ export class Baker {
     this.quick = false;
     if (this.dirty) return;
     // Cada vuelta añade un rebote más de luz sobre el resultado de la anterior.
-    for (let i = 0; i < q.stages; i++) {
+    const bounce = function* (i) {
       const n = i < 3 ? 4 : 8;
       for (let k = 0; k < n; k += 4) yield* this.gather(k, 4);
-      yield* this.resolve(n, true); this.progress = 0.04 + 0.2 * (i + 1) / q.stages;
-    }
+      yield* this.resolve(n, true);
+    }.bind(this);
+    for (let i = 0; i < 3; i++) { yield* bounce(i); this.progress = 0.04 * (i + 1); }
+    // La sombra nítida va cuanto antes: es lo que más se nota.
     this.mMask.uniforms.tIn.value = this.buried.texture; this.mMask.uniforms.tPos.value = this.surf.textures[0];
     this.draw(this.mMask, this.mask, 0, 0, R, R); yield R * R * 0.02;
     if (!this.night) {
@@ -469,13 +471,14 @@ export class Baker {
       for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
         this.surface(this.tileSurf, x / n, y / n, 1 / n, T, H / R); yield 4e5;
         S.tPos.value = this.tileSurf.textures[0]; S.tNrm.value = this.tileSurf.textures[1]; S.uCount.value = q.sunRays; S.uSeed.value.set(x * T, y * T); S.uScale.value = H / R; S.tLo.value = this.sunLo.texture;
-        yield* this.sunTile(x * T, y * T, T, q.sunRays * 0.16); this.progress = 0.24 + 0.16 * (y * n + x + 1) / (n * n);
+        yield* this.sunTile(x * T, y * T, T, q.sunRays * 0.16); this.progress = 0.12 + 0.2 * (y * n + x + 1) / (n * n);
       }
       this.textures.sun = this.sunHi.texture; G.tSunVis.value = this.sunHi.texture; this.onUpdate();
     }
+    for (let i = 3; i < q.stages; i++) { yield* bounce(i); this.progress = 0.32 + 0.12 * (i - 2) / (q.stages - 3); }
     for (let k = 0; k < q.final; k += 4) {
-      yield* this.gather(k, 4); this.progress = 0.4 + 0.6 * (k + 4) / q.final;
-      if (k + 4 === 32 || k + 4 === 96) { const keep = G.tLight.value; yield* this.resolve(k + 4, false); G.tLight.value = this.pp[0].texture; void keep; }
+      yield* this.gather(k, 4); this.progress = 0.44 + 0.56 * (k + 4) / q.final;
+      if (k + 4 === 32 && q.final > 32) { const keep = G.tLight.value; yield* this.resolve(k + 4, false); G.tLight.value = this.pp[0].texture; void keep; }
     }
     yield* this.resolve(q.final, false);
     this.progress = 1;
