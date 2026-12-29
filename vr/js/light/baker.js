@@ -7,8 +7,7 @@
 
 import * as THREE from '../lib.js';
 import { quadVS } from './sky.js';
-
-export const MAX_LAMPS = 12;
+import { Spots, LAMPS, LAMPS_AT } from './spots.js';
 
 export const TRACE = /* glsl */`
   precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
@@ -146,9 +145,9 @@ const SUN = /* glsl */`
 
 const GATHER = /* glsl */`
   ${TRACE}
+  precision highp sampler2DShadow; ${LAMPS} ${LAMPS_AT}
   uniform sampler2D tPos, tNrm, tAcc, tAcc2, tLight, tSunVis, tSky, tEmit;
-  uniform vec3 uSun, uSunE; uniform float uAoR, uSpan, uHasEmit; uniform int uCount, uIndex, uLamps, uBounce;
-  uniform vec4 uLampP[${MAX_LAMPS}]; uniform vec3 uLampC[${MAX_LAMPS}];
+  uniform vec3 uSun, uSunE; uniform float uAoR, uSpan, uHasEmit; uniform int uCount, uIndex, uBounce;
   // Además de la luz media se guarda la media de sus cuadrados: de ahí sale cuánto ruido queda en cada punto.
   layout(location = 0) out vec4 color; layout(location = 1) out vec4 square;
   vec3 skyAt(vec3 d) { return textureLod(tSky, vec2(atan(d.z, d.x) * 0.15915494 + 0.5, asin(clamp(d.y, -1.0, 1.0)) * 0.31830989 + 0.5), 0.0).rgb; }
@@ -158,7 +157,7 @@ const GATHER = /* glsl */`
     ivec2 p = ivec2(gl_FragCoord.xy); vec4 P = texelFetch(tPos, p, 0);
     square = vec4(0.0); if (P.w == 0.0) { color = vec4(0.0); return; }
     vec4 en = texelFetch(tNrm, p, 0); vec3 N = unoct(en.xy), G = unoct(en.zw), o = P.xyz + G * uEps;
-    mat3 B = basis(N); vec2 r = spread(p, 0), r2 = spread(p, 1), r3 = jitter(p, 5); vec4 sum = vec4(0.0); float sq = 0.0; Hit h;
+    mat3 B = basis(N); vec2 r = spread(p, 0), r2 = spread(p, 1); vec4 sum = vec4(0.0); float sq = 0.0; Hit h;
     for (int i = 0; i < uCount; i++) {
       vec3 was = sum.rgb; int n = uIndex + i; vec2 a = seq(r, n); float m = sqrt(a.x), f = a.y * 6.2831853;
       vec3 d = normalize(B[0] * (m * cos(f)) + B[1] * (m * sin(f)) + N * sqrt(1.0 - a.x));
@@ -169,19 +168,12 @@ const GATHER = /* glsl */`
         if (uBounce == 1) {
           if (lm.x < 2.0) {
             vec3 c = textureLod(tAlbedo, lm, 0.0).rgb, g = normalize(h.g) * h.side;
-            vec3 L = textureLod(tLight, lm, 0.0).rgb + uSunE * textureLod(tSunVis, lm, 0.0).r * max(dot(g, uSun), 0.0);
+            vec3 L = textureLod(tLight, lm, 0.0).rgb + uSunE * textureLod(tSunVis, lm, 0.0).r * max(dot(g, uSun), 0.0) + lampsAt(o + d * h.t, g);
             sum.rgb += c * c * L;
             if (uHasEmit > 0.5) sum.rgb += textureLod(tEmit, lm, 0.0).rgb;
           }
         }
       } else { sum.rgb += soften(skyAt(d)); sum.a += 1.0; }
-      if (uLamps > 0) {
-        int j = min(int(seq(r3, n).x * float(uLamps)), uLamps - 1);
-        vec2 b = seq(r2, n); float z = 1.0 - 2.0 * b.x, s = sqrt(max(0.0, 1.0 - z * z)), t = b.y * 6.2831853;
-        vec3 v = uLampP[j].xyz + uLampP[j].w * vec3(s * cos(t), s * sin(t), z) - o; float l2 = dot(v, v), l = sqrt(l2); v /= l;
-        float c = dot(v, N);
-        if (c > 0.0 && dot(v, G) > 0.0 && !trace(o, v, l - uEps, true, h)) sum.rgb += uLampC[j] * c / max(l2, uLampP[j].w * uLampP[j].w) * float(uLamps);
-      }
       float l = min(dot(sum.rgb - was, vec3(0.3333)), 200.0); sq += l * l;
     }
     vec4 prev = uIndex > 0 ? texelFetch(tAcc, p, 0) : vec4(0.0);
@@ -211,16 +203,36 @@ const BURY = /* glsl */`
     color = c;
   }`;
 
+// ¿Hay algo en medio? La pared por encima de una mesa y por debajo son vecinas, pero no comparten luz.
+// El modelo no cambia, así que se mira una sola vez y se apunta: un bit por vecino, solo hacia un lado.
+const SIDE = 'int side(int x, int y) { return y == 0 ? x - 1 : 4 + (y - 1) * 5 + x; }';
+const APART = /* glsl */`
+  ${TRACE}
+  uniform sampler2D tPos, tNrm; out uvec4 color; ${SIDE}
+  void main() {
+    ivec2 p = ivec2(gl_FragCoord.xy), lim = textureSize(tPos, 0) - 1; vec4 P = texelFetch(tPos, p, 0); color = uvec4(0u); if (P.w == 0.0) return;
+    vec4 n = texelFetch(tNrm, p, 0); vec3 o = P.xyz + unoct(n.zw) * P.w * 0.35; Hit h;
+    for (int s = 0; s < 4; s++) for (int y = 0; y <= 2; y++) for (int x = -2; x <= 2; x++) {
+      if (y == 0 && x <= 0) continue; ivec2 q = p + ivec2(x, y) * (1 << s); if (any(lessThan(q, ivec2(0))) || any(greaterThan(q, lim))) continue;
+      vec4 Q = texelFetch(tPos, q, 0); if (Q.w == 0.0 || distance(Q.xyz, P.xyz) > P.w * float(1 << s) * 3.2) continue;
+      vec4 m = texelFetch(tNrm, q, 0); if (abs(m.x - n.x) + abs(m.y - n.y) > 0.12) continue;
+      if (trace(o, Q.xyz - P.xyz, 1.0, true, h)) { uint b = 1u << uint(side(x, y) + (s & 1) * 12); if (s < 2) color.x |= b; else color.y |= b; }
+    }
+  }`;
+
 // Filtro que respeta esquinas: solo mezcla texels del mismo plano y realmente contiguos.
-const FILTER = /* glsl */`
-  precision highp float; precision highp int; precision highp sampler2D;
+const FILTER = (rays) => /* glsl */`
+  precision highp float; precision highp int; precision highp sampler2D; precision highp usampler2D;
   uniform sampler2D tIn, tNoise, tPos, tNrm; uniform int uStep; uniform float uSigma, uFine, uSigmaA; out vec4 color;
+  ${rays ? `uniform usampler2D tApart; uniform int uApart;
+  ${SIDE}
+  bool apart(ivec2 p, ivec2 q, int x, int y) { if (uApart == 0) return false; bool back = y < 0 || (y == 0 && x < 0); uvec2 m = texelFetch(tApart, back ? q : p, 0).rg; return (((uStep < 4 ? m.x : m.y) >> uint(side(back ? -x : x, back ? -y : y) + (uStep == 2 || uStep == 8 ? 12 : 0))) & 1u) == 1u; }` : 'bool apart(ivec2 p, ivec2 q, int x, int y) { return false; }'}
   void main() {
     ivec2 p = ivec2(gl_FragCoord.xy), lim = textureSize(tIn, 0) - 1; vec4 P = texelFetch(tPos, p, 0);
     if (P.w == 0.0) { color = vec4(0.0); return; }
     vec4 c = texelFetch(tIn, p, 0), n = texelFetch(tNrm, p, 0), s = c; float w = 1.0;
     // Un texel enterrado (muros que se tocan) no tiene luz propia: toma la de sus vecinos vistos.
-    bool buried = c.a < -0.6; if (buried) { s = vec4(0.0); w = 0.0; }
+    bool buried = c.a < -0.6; vec4 far = vec4(0.0); float fw = 0.0; if (buried) { s = vec4(0.0); w = 0.0; }
     float lc = dot(c.rgb, vec3(0.3333)), reach = P.w * float(uStep) * 3.2, own = uFine * texelFetch(tNoise, p, 0).r + 1e-5;
     const float K[3] = float[3](1.0, 0.6667, 0.1667);
     for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {
@@ -229,10 +241,13 @@ const FILTER = /* glsl */`
       vec4 Q = texelFetch(tPos, q, 0); if (Q.w == 0.0 || distance(Q.xyz, P.xyz) > reach) continue;
       vec4 m = texelFetch(tNrm, q, 0); if (abs(m.x - n.x) + abs(m.y - n.y) > 0.12) continue;
       vec4 v = texelFetch(tIn, q, 0); if (v.a < -0.6) continue; float lv = dot(v.rgb, vec3(0.3333));
-      float k = K[abs(x)] * K[abs(y)]; if (!buried) k *= uFine > 0.0 ? exp(-abs(lv - lc) / own - abs(v.a - c.a) / uSigmaA) : exp(-abs(lv - lc) / (uSigma * (0.5 * (lv + lc)) + 1e-5) - abs(v.a - c.a) / (uSigma * 0.5 + 1e-5));
+      float k = K[abs(x)] * K[abs(y)];
+      if (buried) { float r2 = float(x * x + y * y); k = 1.0 / (r2 * r2); if (apart(p, q, x, y)) { far += v * k; fw += k; continue; } }
+      else k *= uFine > 0.0 ? exp(-abs(lv - lc) / own - abs(v.a - c.a) / uSigmaA) : exp(-abs(lv - lc) / (uSigma * (0.5 * (lv + lc)) + 1e-5) - abs(v.a - c.a) / (uSigma * 0.5 + 1e-5));
+      if (!buried && k > 0.01 && abs(lv - lc) > 0.04 * (lv + lc) && apart(p, q, x, y)) continue;
       s += v * k; w += k;
     }
-    color = w > 0.0 ? s / w : c;
+    color = w > 0.0 ? s / w : fw > 0.0 ? far / fw : c;
   }`;
 
 // Pasa el sol a su sitio definitivo rellenando los texels enterrados con los vecinos vistos.
@@ -309,6 +324,8 @@ function bin(source, k, n, R, index = source.index?.array) {
   const g = new THREE.BufferGeometry(); for (const a in source.attributes) g.setAttribute(a, source.attributes[a]); g.setIndex(new THREE.BufferAttribute(out, 1)); g.userData.start = start; return g;
 }
 
+const none = () => { const t = new THREE.DataTexture(new Uint32Array(2), 1, 1, THREE.RGIntegerFormat, THREE.UnsignedIntType); t.internalFormat = 'RG32UI'; t.needsUpdate = true; return t; };
+
 export class Baker {
   constructor(renderer) {
     this.renderer = renderer;
@@ -318,19 +335,19 @@ export class Baker {
     this.budget = 1.5e6; this.cap = 6e7; this.fences = []; this.last = 0; this.pace = 17; this.job = null; this.dirty = null; this.quick = false;
     this.progress = 1; this.onUpdate = () => {}; this.textures = { light: null, sun: null };
     const trace = { tNodes: U(null), tTris: U(null), tLm: U(null), tAlbedo: U(null), uEps: U(1e-4), uLo: U(new THREE.Vector3()), uStep3: U(new THREE.Vector3()) };
-    this.shared = trace;
+    this.shared = trace; const rays = new.target === Baker; this.spots = new Spots(renderer, rays);
     this.mSurface = raw(surfaceVS, surfaceFS, { uShift: U(new THREE.Vector2()), uOrigin: U(new THREE.Vector2()), uSpan: U(1), uPoint: U(0), uPointSize: U(1), uTexel: U(0.01) }, ONCE);
     this.mSun = raw(rawQuadVS, SUN, { ...trace, tPos: U(null), tNrm: U(null), uSun: U(new THREE.Vector3()), uRadius: U(0.005), uCount: U(4), uSeed: U(new THREE.Vector2()), tLo: U(null), uScale: U(1) });
     this.mGather = raw(rawQuadVS, GATHER, { ...trace, tPos: U(null), tNrm: U(null), tAcc: U(null), tAcc2: U(null), tLight: U(null), tSunVis: U(null), tSky: U(null), tEmit: U(null),
-      uSun: U(new THREE.Vector3()), uSunE: U(new THREE.Color()), uAoR: U(1), uSpan: U(1e6), uHasEmit: U(0), uCount: U(1), uIndex: U(0), uLamps: U(0), uBounce: U(1),
-      uLampP: U(Array.from({ length: MAX_LAMPS }, () => new THREE.Vector4())), uLampC: U(Array.from({ length: MAX_LAMPS }, () => new THREE.Vector3())) });
-    this.mFilter = raw(rawQuadVS, FILTER, { tIn: U(null), tNoise: U(null), uFine: U(0), uSigmaA: U(1), tPos: U(null), tNrm: U(null), uStep: U(1), uSigma: U(1) });
+      uSun: U(new THREE.Vector3()), uSunE: U(new THREE.Color()), uAoR: U(1), uSpan: U(1e6), uHasEmit: U(0), uCount: U(1), uIndex: U(0), uBounce: U(1), ...this.spots.uniforms });
+    this.mFilter = raw(rawQuadVS, FILTER(rays), { ...(rays ? { tApart: U(this.none = none()), uApart: U(0) } : {}), tIn: U(null), tNoise: U(null), uFine: U(0), uSigmaA: U(1), tPos: U(null), tNrm: U(null), uStep: U(1), uSigma: U(1) });
     this.mBury = raw(rawQuadVS, BURY, { tIn: U(null), tSq: U(null), uN: U(1), tPos: U(null), tNrm: U(null) });
+    if (rays) this.mApart = raw(rawQuadVS, APART, { ...trace, tPos: U(null), tNrm: U(null) });
     this.mCopy = raw(rawQuadVS, COPY, { tIn: U(null), tMask: U(null), uOffset: U(new THREE.Vector2()), uScale: U(1), uFlat: U(0) });
     this.mMask = raw(rawQuadVS, MASK, { tIn: U(null), tPos: U(null) });
     // Los programas se compilan aparte mientras se descarga el modelo, sin congelar la página.
     this.mAlbedo = this.albedoMaterial({}); this.compiled = false; this.shifts = SHIFTS; this.fine = { gain: 4, fade: 0.5, steps: [1, 2, 4, 8] };
-    if (new.target === Baker) this.warm([this.mSurface, this.mAlbedo, this.mSun, this.mGather, this.mFilter, this.mBury, this.mCopy, this.mMask]);
+    if (new.target === Baker) this.warm([this.mSurface, this.mAlbedo, this.mSun, this.mGather, this.mFilter, this.mBury, this.mCopy, this.mMask, this.mApart]);
   }
 
   warm(list, draw = false) { const s = new THREE.Scene(); for (const m of list) s.add(new THREE.Mesh(this.tri.geometry, m)); this.renderer.compileAsync(s, this.cam).then(() => {
@@ -345,7 +362,7 @@ export class Baker {
   }
 
   dispose() {
-    this.job = null; this.dirty = null; this.bins = null;
+    this.job = null; this.dirty = null; this.bins = null; this.spots.dispose();
     for (const t of this.targets || []) t.dispose();
     for (const t of this.data || []) t.dispose();
     for (const g of this.pointGeos || []) g.dispose();
@@ -378,6 +395,7 @@ export class Baker {
       for (const t of this.pp) { this.renderer.setRenderTarget(t); this.renderer.clear(); }
     });
     this.setAlbedo();
+    this.apart = null; this.mFilter.uniforms.tApart.value = this.none; this.mFilter.uniforms.uApart.value = 0;
     this.mFilter.uniforms.tPos.value = this.surf.textures[0]; this.mFilter.uniforms.tNrm.value = this.surf.textures[1];
     this.textures = { light: this.pp[0].texture, sun: this.sunLo.texture };
     this.ready = this.fresh = true; this.quick = false;
@@ -462,8 +480,6 @@ export class Baker {
     this.mSun.uniforms.uRadius.value = sky.radius;
     const u = this.mGather.uniforms;
     u.uSunE.value.copy(sky.sunE); u.tSky.value = sky.map.texture; u.uAoR.value = aoRadius;
-    u.uLamps.value = Math.min(lamps.length, MAX_LAMPS);
-    lamps.slice(0, MAX_LAMPS).forEach((l, i) => { u.uLampP.value[i].set(l.position.x, l.position.y, l.position.z, l.radius); u.uLampC.value[i].set(l.color.r, l.color.g, l.color.b).multiplyScalar(l.power); });
     this.night = sky.sunE.r + sky.sunE.g + sky.sunE.b < 1e-4;
   }
 
@@ -511,7 +527,7 @@ export class Baker {
 
   * gather(index, count, from = 0) {
     const G = this.mGather.uniforms; G.tAcc.value = this.acc[0].textures[0]; G.tAcc2.value = this.acc[0].textures[1]; G.uIndex.value = index; G.uCount.value = count;
-    yield* this.tiles(this.mGather, this.acc[1], this.R, count * (G.uLamps.value ? 1.7 : 1), from);
+    yield* this.tiles(this.mGather, this.acc[1], this.R, count * (1 + 0.1 * G.uLamps.value), from);
     this.acc.reverse();
   }
 
@@ -525,6 +541,11 @@ export class Baker {
     yield* this.gather(0, 2); yield* this.resolve(2, true);
     this.quick = false;
     if (this.dirty) return;
+    if (!this.apart) {
+      const t = this.target(R, THREE.UnsignedIntType, THREE.RGIntegerFormat, false); t.texture.internalFormat = 'RG32UI'; this.targets.push(t);
+      this.mApart.uniforms.tPos.value = this.surf.textures[0]; this.mApart.uniforms.tNrm.value = this.surf.textures[1]; yield* this.tiles(this.mApart, t, R, 6);
+      this.apart = t; this.mFilter.uniforms.tApart.value = t.texture; this.mFilter.uniforms.uApart.value = 1;
+    }
     // Cada vuelta añade un rebote más de luz sobre el resultado de la anterior.
     const bounce = function* (i) {
       const n = i === 2 || i === q.stages - 1 ? 4 : 2;      // la tercera decide además qué texels quedan enterrados

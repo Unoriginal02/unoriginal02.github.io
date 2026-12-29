@@ -13,7 +13,9 @@ import { kindOf } from '../formats/materials.js';
 import { MeshBVH } from '../../vendor/three-mesh-bvh/build/index.module.js';
 
 export const sky = new Sky(renderer);
-export const baker = S.LITE ? new LiteBaker(renderer) : new Baker(renderer);
+export const baker = S.LITE ? new LiteBaker(renderer) : new Baker(renderer); Object.assign(lit, baker.spots.uniforms);
+// Las sombras de las lámparas siguen a la lámpara al momento. En las gafas, dos caras por fotograma para no dar tirones.
+onFrame((dt, xr) => { const s = baker.spots; if (s.queue.length || s.now) { baker.guarded(() => s.flush(xr ? 2 : Infinity)); wake(); } });
 const Matte = S.LITE ? THREE.MeshLambertMaterial : THREE.MeshStandardMaterial, rough = (roughness) => S.LITE ? {} : { roughness };
 export const root = new THREE.Group(); scene.add(root, sky.backdrop);
 export const lamps = [];
@@ -121,7 +123,7 @@ async function build(report, old) {
   // Árbol en la CPU, para pisar suelos, apuntar y colocar lámparas.
   const b = prep.bvh; if (b) { const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(b.position, 3)); g.setIndex(new THREE.BufferAttribute(b.index, 1)); m.bvh = MeshBVH.deserialize({ roots: b.roots, index: b.index, indirectBuffer: b.indirect, version: 1 }, g, { setIndex: false }); }
   report('Encendiendo la luz…');
-  if (prep.gpu || prep.casters) baker.setScene(prep, m.parts, q);
+  if (prep.gpu || prep.casters) { baker.setScene(prep, m.parts, q); baker.spots.setScene(prep, m.parts); }
   lamps.length = 0;
   if (m.savedLamps) for (const l of m.savedLamps) lamps.push(newLamp(new THREE.Vector3(...l.p), l));
   else for (const l of m.fileLamps) { const p = l.getWorldPosition(new THREE.Vector3()).applyMatrix4(m.place); if (lamps.length < 12) lamps.push(newLamp(p, { power: Math.min(40, l.intensity / 40), color: l.color })); }
@@ -211,6 +213,7 @@ export function kelvin(k, out = new THREE.Color()) {
 const aoRadius = () => THREE.MathUtils.clamp((model?.prep.diag || 10) * 0.055, 1e-4, 0.9);
 
 export function applyLight() {
+  baker.spots.set(lamps);
   baker.invalidate(() => {
     sky.update({ mode: S.get('mode'), hour: S.get('hour'), north: S.get('north'), sun: S.get('sun'), sky: S.get('sky') });
     baker.setLight(sky, lamps, aoRadius());

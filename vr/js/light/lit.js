@@ -2,6 +2,8 @@
 // Los materiales del archivo (texturas, metal, relieve, barniz…) se conservan tal cual.
 
 import * as THREE from '../lib.js';
+import { LITE } from '../state.js';
+import { LAMPS, LAMPS_SOFT } from './spots.js';
 
 export const lit = {
   tLight: { value: null }, tSunVis: { value: null },
@@ -34,6 +36,13 @@ bakedL = mix( bakedL, vec4( max( skyIrradiance( worldN ), vec3( 0.0 ) ) * 0.7 + 
 directLight.direction = normalize( ( viewMatrix * vec4( uSunDir, 0.0 ) ).xyz );
 directLight.color = uSunE * PI * bakedSun; directLight.visible = true;
 RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+vec3 flatW = normalize( cross( dFdx( vWorld ), dFdy( vWorld ) ) ); if ( dot( flatW, cameraPosition - vWorld ) < 0.0 ) flatW = - flatW;
+for ( int i = 0; i < uLamps; i ++ ) {
+  vec3 toLamp = uLampP[ i ].xyz - vWorld; float l2 = dot( toLamp, toLamp ); toLamp /= sqrt( l2 );
+  if ( dot( toLamp, worldN ) <= 0.0 || dot( toLamp, flatW ) <= 0.0 ) continue;
+  directLight.direction = normalize( ( viewMatrix * vec4( toLamp, 0.0 ) ).xyz ); directLight.color = uLampC[ i ] * ( PI / max( l2, uLampP[ i ].w * uLampP[ i ].w ) * lampShadow( i, vWorld, flatW ) );
+  RE_Direct( directLight, geometryPosition, geometryNormal, geometryViewDir, geometryClearcoatNormal, material, reflectedLight );
+}
 `);
 
 const maps = /* glsl */`
@@ -60,17 +69,13 @@ const maps = /* glsl */`
 
 const vertexPars = /* glsl */`
 attribute vec2 lm; centroid varying vec2 vLm; varying float vSample; varying vec4 vBaked; varying float vSunV;
-uniform sampler2D tLight; uniform sampler2D tSunVis; uniform vec3 uOpen; uniform vec3 uSunE;
-#ifdef LIT_GROUND
-  varying vec3 vWorld;
-#endif`;
+uniform sampler2D tLight; uniform sampler2D tSunVis; uniform vec3 uOpen; uniform vec3 uSunE; varying vec3 vWorld;`;
 const fragmentPars = /* glsl */`
 uniform highp sampler2D tSunPix; uniform float uSunPix;
 uniform sampler2D tLight; uniform sampler2D tSunVis; uniform vec3 uSunDir; uniform vec3 uSunE; uniform vec3 uSH[ 9 ]; uniform float uAO; uniform float uBoot; uniform vec3 uOpen; uniform vec4 uFade;
-centroid varying vec2 vLm; varying float vSample; varying vec4 vBaked; varying float vSunV;
-#ifdef LIT_GROUND
-  varying vec3 vWorld;
-#endif
+centroid varying vec2 vLm; varying float vSample; varying vec4 vBaked; varying float vSunV; varying vec3 vWorld;
+${LITE ? '' : '#define LAMP_FINE'}
+${LAMPS} ${LAMPS_SOFT}
 vec3 skyIrradiance( vec3 n ) {
   return uSH[0] + uSH[1] * n.y + uSH[2] * n.z + uSH[3] * n.x + uSH[4] * n.x * n.y + uSH[5] * n.y * n.z + uSH[6] * ( 3.0 * n.z * n.z - 1.0 ) + uSH[7] * n.x * n.z + uSH[8] * ( n.x * n.x - n.y * n.y );
 }`;
@@ -90,9 +95,7 @@ export function makeLit(material, ground = false) {
         #endif
         vBaked = vec4( 0.0 ); vSunV = 0.0;
         if ( vSample > 0.5 ) { vBaked = textureLod( tLight, vLm, 0.0 ); if ( vBaked.a < -0.6 ) vBaked = vec4( uOpen * 0.7 + uSunE * 0.25, 1.0 ); vSunV = textureLod( tSunVis, vLm, 0.0 ).r; }
-        #ifdef LIT_GROUND
-          vWorld = ( modelMatrix * vec4( position, 1.0 ) ).xyz;
-        #endif`);
+        vWorld = ( modelMatrix * vec4( position, 1.0 ) ).xyz;`);
     s.fragmentShader = s.fragmentShader.replace('#include <common>', '#include <common>\n' + fragmentPars)
       .replace('#include <lights_fragment_begin>', begin).replace('#include <lights_fragment_maps>', maps);
     if (ground) s.fragmentShader = s.fragmentShader.replace('#include <opaque_fragment>', `diffuseColor.a *= 1.0 - smoothstep( uFade.w * 0.7, uFade.w * 3.2, length( vWorld.xz - uFade.xy ) );\n#include <opaque_fragment>`);

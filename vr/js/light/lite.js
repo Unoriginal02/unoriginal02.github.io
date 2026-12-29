@@ -5,7 +5,8 @@
 // las lámparas van igual. Son muchos pasos iguales y muy baratos, así que se da uno por fotograma
 // sin tirones, y el resultado queda en texturas: después cada fotograma solo tiene que leerlas.
 import * as THREE from '../lib.js';
-import { Baker, MAX_LAMPS, ONCE, raw, rawQuadVS, surfaceVS, U } from './baker.js';
+import { casters } from './spots.js';
+import { Baker, ONCE, raw, rawQuadVS, surfaceVS, U } from './baker.js';
 
 export const LITE_QUALITY = {
   high: { atlas: 2048, dirs: 192, map: 1024, sunMap: 4096 },
@@ -38,14 +39,6 @@ const skyFS = /* glsl */`${HEAD}
     vec4 n = texelFetch(tNrm, p, 0); vec3 G = unoct(n.zw); float c = dot(unoct(n.xy), uDir); if (c <= 0.0 || dot(G, uDir) <= 0.0) discard;
     float s = seen(P.xyz + G * uBias + uDir * uBias) * c; color = vec4(vRad * s, s);
   }`;
-const lampFS = /* glsl */`${HEAD}
-  uniform sampler2D tPos, tNrm; uniform vec3 uColor, uAxis; uniform vec4 uLamp; uniform float uBias; out vec4 color; ${UNOCT} ${SEEN}
-  void main() {
-    ivec2 p = ivec2(gl_FragCoord.xy); vec4 P = texelFetch(tPos, p, 0); if (P.w == 0.0) discard;
-    vec3 v = uLamp.xyz - P.xyz, a = abs(v); if (dot(-v, uAxis) < max(a.x, max(a.y, a.z)) * 0.99999) discard;
-    vec4 n = texelFetch(tNrm, p, 0); vec3 G = unoct(n.zw); float l2 = dot(v, v); v /= sqrt(l2); float c = dot(unoct(n.xy), v); if (c <= 0.0 || dot(G, v) <= 0.0) discard;
-    color = vec4(uColor * c / max(l2, uLamp.w * uLamp.w) * seen(P.xyz + (G + v) * (uBias + sqrt(l2) * 0.004)), 0.0);
-  }`;
 // El sol se apunta pintando el modelo directamente sobre su atlas: r = lo que le da, g = si hay superficie.
 const sunFS = /* glsl */`${HEAD}
   in vec3 vP, vN; uniform vec3 uDir; uniform float uBias, uPoint, uPart; out vec4 color; ${SEEN}
@@ -63,12 +56,11 @@ const spreadFS = /* glsl */`${HEAD}
     } else { float t = 0.0, w = 0.0; for (int y = -3; y <= 3; y++) for (int x = -3; x <= 3; x++) { ivec2 q = clamp(p + ivec2(x, y), ivec2(0), lim); vec2 o = texelFetch(tIn, q, 0).rg; if (ok(q, o)) { float k = 1.0 / float(x * x + y * y + 1); t += o.r / o.g * k; w += k; } } if (w > 0.0) s = t / w; }
     color = vec4(s, 0.0, 0.0, 1.0);
   }`;
-const sumFS = `${HEAD} uniform sampler2D tSky, tLamp; uniform float uK; out vec4 color; void main() { ivec2 p = ivec2(gl_FragCoord.xy); vec4 s = texelFetch(tSky, p, 0) * uK; color = vec4(s.rgb + texelFetch(tLamp, p, 0).rgb, s.a); }`;
+const sumFS = `${HEAD} uniform sampler2D tSky; uniform float uK; out vec4 color; void main() { color = texelFetch(tSky, ivec2(gl_FragCoord.xy), 0) * uK; }`;
 // Lo que no ve el cielo no queda en negro: recibe la luz media que rebota a su alrededor.
-const endFS = `${HEAD} uniform sampler2D tIn; uniform vec3 uBounce; out vec4 color; void main() { vec4 c = texelFetch(tIn, ivec2(gl_FragCoord.xy), 0); float v = clamp(c.a, 0.0, 1.0); color = c.a < -0.6 ? c : vec4(c.rgb + uBounce * (1.0 - v), 0.55 + 0.45 * v); }`;
+const endFS = `${HEAD} uniform sampler2D tIn; uniform vec3 uBounce; out vec4 color; void main() { vec4 c = texelFetch(tIn, ivec2(gl_FragCoord.xy), 0); float v = clamp(c.a, 0.0, 1.0); color = c.a < -0.6 ? vec4(uBounce, 0.55) : vec4(c.rgb + uBounce * (1.0 - v), 0.55 + 0.45 * v); }`;
 
 const ADD = { transparent: true, blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor };
-const AXES = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map(a => new THREE.Vector3(...a));
 
 export class LiteBaker extends Baker {
   constructor(renderer) {
@@ -77,16 +69,15 @@ export class LiteBaker extends Baker {
     this.shifts = [[0, 0], [1, 1], [-1, 1], [1, -1], [-1, -1]];
     this.lDepth = raw(depthVS, depthFS, { uVP: U(new THREE.Matrix4()), tMap: U(null), uCut: U(0) }, ONCE);
     this.lSky = raw(skyVS, skyFS, { ...shadow(), tPos: U(null), tNrm: U(null), tSky: U(null), uDir: U(new THREE.Vector3()) }, ADD);
-    this.lLamp = raw(rawQuadVS, lampFS, { ...shadow(), tPos: U(null), tNrm: U(null), uLamp: U(new THREE.Vector4()), uColor: U(new THREE.Vector3()), uAxis: U(new THREE.Vector3()) }, ADD);
     this.lSun = raw(surfaceVS, sunFS, { ...shadow(), uDir: U(new THREE.Vector3()), uPart: U(1 / SUNS), uShift: U(new THREE.Vector2()), uOrigin: U(new THREE.Vector2()), uSpan: U(1), uPoint: U(0), uPointSize: U(1) }, { ...ONCE, ...ADD });
     this.lSpread = raw(rawQuadVS, spreadFS, { tIn: U(null), tMask: U(null), uScale: U(2), uMasked: U(0) });
-    this.lSum = raw(rawQuadVS, sumFS, { tSky: U(null), tLamp: U(null), uK: U(1) });
+    this.lSum = raw(rawQuadVS, sumFS, { tSky: U(null), uK: U(1) });
     this.lEnd = raw(rawQuadVS, endFS, { tIn: U(null), uBounce: U(new THREE.Vector3()) });
-    this.warm([this.mSurface, this.lDepth, this.lSky, this.lLamp, this.lSun, this.lSpread, this.lSum, this.lEnd, this.mBury, this.mFilter, this.mMask], true);
-    this.units = 2; this.seenAt = 0; this.lampList = [];
+    this.warm([this.mSurface, this.lDepth, this.lSky, this.lSun, this.lSpread, this.lSum, this.lEnd, this.mBury, this.mFilter, this.mMask], true);
+    this.units = 2; this.seenAt = 0;
   }
 
-  dispose() { super.dispose(); this.casters?.geometry.dispose(); for (const m of this.cutMats || []) m.dispose(); this.casters = this.cutMats = null; this.skyKey = this.sunKey = ''; }
+  dispose() { super.dispose(); this.solid?.dispose(); this.solid = null; this.pure = false; this.skyKey = this.sunKey = ''; }
 
   depthMap(size) {
     const t = new THREE.WebGLRenderTarget(size, size, { depthBuffer: true, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter });
@@ -97,27 +88,24 @@ export class LiteBaker extends Baker {
     this.dispose(); this.q = quality; this.prep = prep; this.parts = parts;
     const R = this.R = prep.atlas, H = this.H = Math.min(this.renderer.capabilities.maxTextureSize, 4096, R * 2), HF = THREE.HalfFloatType, B = THREE.UnsignedByteType, C = THREE.RGBAFormat;
     this.surf = this.target(R, THREE.FloatType, C, false, 2, true); this.surf.textures[1].type = HF;
-    this.sky = this.target(R, HF, C, false); this.lamp = this.target(R, HF, C, false); this.pp = [this.target(R, HF, C, true), this.target(R, HF, C, true), this.target(R, HF, C, true)];
+    this.sky = this.target(R, HF, C, false); this.pp = [this.target(R, HF, C, true), this.target(R, HF, C, true), this.target(R, HF, C, true)];
     this.buried = this.target(R, HF, C, false, 2); this.buried.textures[1].format = THREE.RedFormat; this.mask = this.target(R, B, THREE.RedFormat, false);
     this.sunSum = this.target(H, B, THREE.RGFormat, false, 1, true); this.sunHi = this.target(H, B, THREE.RedFormat, true);
     this.small = this.depthMap(quality.map); this.big = this.depthMap(quality.sunMap);
-    this.targets = [this.surf, this.sky, this.lamp, ...this.pp, this.buried, this.mask, this.sunSum, this.sunHi, this.small, this.big];
+    this.targets = [this.surf, this.sky, ...this.pp, this.buried, this.mask, this.sunSum, this.sunHi, this.small, this.big];
     this.collect(parts, R);
-    // Todo lo que tapa va en una sola malla y en una sola llamada; solo lo recortado por textura va aparte.
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(prep.bvh?.position || new Float32Array(9), 3)); g.setIndex(new THREE.BufferAttribute(prep.casters, 1));
-    this.casters = new THREE.Mesh(g, this.lDepth); this.casters.frustumCulled = false; this.world = new THREE.Scene(); if (prep.casters.length) this.world.add(this.casters); this.cutMats = [];
-    parts.forEach((p) => { if (!p.cutout) return; const m = raw(depthVS, depthFS, { uVP: this.lDepth.uniforms.uVP, tMap: U(p.material.map), uCut: U(p.material.map ? p.material.alphaTest || 0.35 : 0) }, ONCE); this.cutMats.push(m); const o = new THREE.Mesh(p.geometry, m); o.frustumCulled = false; this.world.add(o); });
-    this.guarded(() => { this.surface(this.surf, 0, 0, 1, R, 1); for (const t of [...this.pp, this.sky, this.lamp, this.sunHi]) this.guardedClear(t); });
-    for (const m of [this.lSky, this.lLamp, this.mBury, this.mFilter]) { m.uniforms.tPos.value = this.surf.textures[0]; m.uniforms.tNrm.value = this.surf.textures[1]; }
+    this.solid = casters(prep, parts, (map, cut) => raw(depthVS, depthFS, { uVP: this.lDepth.uniforms.uVP, tMap: U(map), uCut: U(cut) }, ONCE));
+    this.guarded(() => { this.surface(this.surf, 0, 0, 1, R, 1); for (const t of [...this.pp, this.sky, this.sunHi]) this.guardedClear(t); });
+    for (const m of [this.lSky, this.mBury, this.mFilter]) { m.uniforms.tPos.value = this.surf.textures[0]; m.uniforms.tNrm.value = this.surf.textures[1]; }
     this.box = [0, 1, 2, 3, 4, 5, 6, 7].map(i => new THREE.Vector3(i & 1 ? prep.max[0] : prep.min[0], i & 2 ? prep.max[1] : prep.min[1], i & 4 ? prep.max[2] : prep.min[2]));
     this.textures = { light: this.pp[0].texture, sun: this.sunHi.texture }; this.ready = this.fresh = true; this.quick = false; this.skyKey = this.sunKey = '';
   }
   setAlbedo() { /* sin rebotes trazados no hace falta el color de cada superficie */ }
 
   setLight(sky, lamps) {
-    this.dir = sky.dir.clone(); this.radius = sky.radius; this.night = sky.sunE.r + sky.sunE.g + sky.sunE.b < 1e-4; this.lSky.uniforms.tSky.value = sky.map.texture; this.lampList = lamps.slice(0, MAX_LAMPS).map(l => ({ ...l, position: l.position.clone(), color: l.color.clone() }));
+    this.dir = sky.dir.clone(); this.radius = sky.radius; this.night = sky.sunE.r + sky.sunE.g + sky.sunE.b < 1e-4; this.lSky.uniforms.tSky.value = sky.map.texture;
     const e = [sky.sunE.r, sky.sunE.g, sky.sunE.b], up = Math.max(0.15, sky.dir.y), D = THREE.MathUtils.clamp(this.prep.diag / 3, 0.02, 3), b = this.lEnd.uniforms.uBounce.value;
-    b.set(...sky.open.map((v, i) => v * 0.2 + (this.night ? 0 : e[i] * 0.12 * up))); for (const l of lamps) { const k = 0.25 * l.power / (D * D); b.x += l.color.r * k; b.y += l.color.g * k; b.z += l.color.b * k; }
+    b.set(...sky.open.map((v, i) => v * 0.2 + (this.night ? 0 : e[i] * 0.12 * up))); for (const l of lamps) { const k = 0.7 * l.power / (D * D); b.x += l.color.r * k; b.y += l.color.g * k; b.z += l.color.b * k; }
     this.want = { sky: sky.key, sun: sky.dir.toArray().join() + this.radius };
   }
 
@@ -129,7 +117,7 @@ export class LiteBaker extends Baker {
     u.uVP.value.set(...row(x, lim[0], 1), ...row(y, lim[1], 1), ...row(d, lim[2], -1), 0, 0, 0, 1);
     return u.uBias.value = Math.max(lim[0][1] - lim[0][0], lim[1][1] - lim[1][0]) / size * 1.2;
   }
-  shoot(target, u) { this.lDepth.uniforms.uVP.value.copy(u.uVP.value); this.renderer.setRenderTarget(target); this.renderer.clear(); this.renderer.render(this.world, this.cam); u.tDepth.value = target.depthTexture; }
+  shoot(target, u) { this.lDepth.uniforms.uVP.value.copy(u.uVP.value); this.renderer.setRenderTarget(target); this.renderer.clear(); this.renderer.render(this.solid.scene, this.cam); u.tDepth.value = target.depthTexture; }
   * strips(material, target, size, rows) { for (let y = 0; y < size; y += rows) { this.draw(material, target, 0, y, size, Math.min(rows, size - y)); yield 1; } }
 
   * sunStep() {
@@ -158,30 +146,25 @@ export class LiteBaker extends Baker {
   * spreadSun(masked) { const u = this.lSpread.uniforms; u.tIn.value = this.sunSum.texture; u.tMask.value = this.mask.texture; u.uScale.value = this.H / this.R; u.uMasked.value = masked ? 1 : 0; yield* this.strips(this.lSpread, this.sunHi, this.H, this.H / 8); this.onUpdate(); }
 
   * show(n, clean) {
-    const s = this.lSum.uniforms, F = this.mFilter.uniforms; s.tSky.value = this.sky.texture; s.tLamp.value = this.lamp.texture; s.uK.value = 4 / n; const [, a, b] = this.pp; let src = a;
+    const s = this.lSum.uniforms, F = this.mFilter.uniforms; s.tSky.value = this.sky.texture; s.uK.value = 4 / n; const [, a, b] = this.pp; let src = a;
     yield* this.strips(this.lSum, a, this.R, this.R / 2);
     if (clean) {
       const B = this.mBury.uniforms; B.tIn.value = a.texture; B.tSq.value = a.texture; B.uN.value = 1; yield* this.strips(this.mBury, this.buried, this.R, 64);
       this.mMask.uniforms.tIn.value = this.buried.textures[0]; this.mMask.uniforms.tPos.value = this.surf.textures[0]; yield* this.strips(this.mMask, this.mask, this.R, this.R / 2);
       F.uFine.value = 0; F.uSigma.value = 0.6; F.tIn.value = this.buried.textures[0]; let from = this.buried.textures[0]; for (const [k, to] of [[1, b], [2, a], [4, b], [8, a]]) { F.tIn.value = from; F.uStep.value = k; yield* this.strips(this.mFilter, to, this.R, 128); from = to.texture; }
     }
-    this.lEnd.uniforms.tIn.value = src.texture; yield* this.strips(this.lEnd, b, this.R, this.R / 2);
-    this.pp = [b, this.pp[0], a]; this.textures.light = b.texture; this.fresh = false; this.onUpdate();
+    this.pp = [this.pp[0], b, a]; this.pure = clean; yield* this.end();
+  }
+  /** Último paso: la luz media que rebota. Si solo cambian las lámparas, basta con repetir este. */
+  * end() {
+    const [old, b, a] = this.pp; this.lEnd.uniforms.tIn.value = a.texture; yield* this.strips(this.lEnd, b, this.R, this.R / 2);
+    this.pp = [b, old, a]; this.textures.light = b.texture; this.fresh = false; this.onUpdate();
   }
 
   * run() {
     const N = this.q.dirs, u = this.lSky.uniforms, r = this.renderer, sunNew = this.sunKey !== this.want.sun, skyNew = this.skyKey !== this.want.sky, d = new THREE.Vector3();
-    this.quick = true; let done = 0; const lamps = this.lampList, total = (sunNew ? SUNS * 3 : 0) + (skyNew ? N : 0) + lamps.length * 6 + 40, tick = () => { this.progress = Math.min(0.99, ++done / total); };
+    this.quick = true; let done = 0; const total = (sunNew ? SUNS * 3 : 0) + (skyNew ? N : 0)  + 40, tick = () => { this.progress = Math.min(0.99, ++done / total); };
     if (sunNew) { this.sunKey = ''; if (this.night) { this.guardedClear(this.sunSum); this.guardedClear(this.sunHi); } else { for (const v of this.sunStep()) { tick(); yield v; } yield* this.spreadSun(false); } }
-    this.guardedClear(this.lamp);
-    for (const l of lamps) {
-      const L = this.lLamp.uniforms, near = Math.max(l.radius * 0.5, this.prep.diag * 1e-4), P = new THREE.Matrix4().makePerspective(-near, near, near, -near, near, near + this.prep.diag * 3 + l.position.length() * 2), cam = new THREE.Object3D();
-      L.uLamp.value.set(l.position.x, l.position.y, l.position.z, l.radius); L.uColor.value.set(l.color.r, l.color.g, l.color.b).multiplyScalar(l.power); L.uBias.value = this.prep.diag * 2e-4;
-      for (const a of AXES) {
-        const V = new THREE.Matrix4().lookAt(l.position, cam.position.copy(l.position).add(a), Math.abs(a.y) > 0.5 ? new THREE.Vector3(0, 0, 1) : new THREE.Vector3(0, 1, 0)).setPosition(l.position).invert();
-        L.uAxis.value.copy(a); L.uVP.value.multiplyMatrices(P, V); this.shoot(this.small, L); this.draw(this.lLamp, this.lamp, 0, 0, this.R, this.R); tick(); yield 1;
-      }
-    }
     if (skyNew) {
       this.skyKey = ''; this.guardedClear(this.sky);
       for (let i = 0; i < N; i++) {
@@ -191,7 +174,7 @@ export class LiteBaker extends Baker {
       }
       this.skyKey = this.want.sky;
     }
-    yield* this.show(N, true); this.quick = false; if (this.dirty) return;
+    if (skyNew || !this.pure) yield* this.show(N, true); else yield* this.end(); this.quick = false; if (this.dirty) return;
     if (sunNew) { if (!this.night) yield* this.spreadSun(true); this.sunKey = this.want.sun; }
     r.setRenderTarget(null); this.progress = 1;
   }

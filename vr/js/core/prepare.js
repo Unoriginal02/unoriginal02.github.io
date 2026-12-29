@@ -547,9 +547,9 @@ export function prepare(groups, opts, progress = () => {}) {
     gpu = { nodes: nd, tris: tri, lms, lo, step };
   }
 
-  // Para la luz ligera basta con saber qué caras tapan: ni cristales, ni suelo, ni lo recortado por textura.
+  // Para la luz ligera y para las lámparas basta con saber qué caras tapan: ni cristales, ni suelo, ni lo recortado por textura.
   let casters = null;
-  if (opts.lite) { let n = 0; casters = new Uint32Array(bi.length); for (let i = 0; i < count; i++) { const g = groups[tg[id[i]]]; if (g.ground || g.kind === 'cutout') continue; casters.set(bi.subarray(i * 3, i * 3 + 3), n); n += 3; } casters = casters.slice(0, n); }
+  { let n = 0; casters = new Uint32Array(bi.length); for (let i = 0; i < count; i++) { const g = groups[tg[id[i]]]; if (g.ground || g.kind === 'cutout') continue; casters.set(bi.subarray(i * 3, i * 3 + 3), n); n += 3; } casters = casters.slice(0, n); }
   return {
     meshes, casters, gpu, atlas: R, texel, vertexRows: rowsV, min, max, diag, half,
     groundY: opts.ground ? min[1] - diag * 0.00006 : min[1],
